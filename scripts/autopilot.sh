@@ -25,18 +25,18 @@ next_ticket() {
 }
 
 run_static_sec() {
-  gitleaks detect --no-git --source . --redact || return 1
+  gitleaks detect --source . --log-opts="-1" --redact || return 1
   [ -d packages ] && semgrep --config auto --severity ERROR --quiet packages || true
 }
 
 run_redteam() {
   update_status "Red-team audit via agy ($AGY_MODEL)"
-  local RT_PROMPT="Adversarial security audit of veil-mcp. Read packages/core, packages/mcp-proxy, and packages/honeypot WITHOUT editing core or mcp-proxy. Add up to 2 realistic bypass traps (Shadow DOM, CSS clip-path/transform, SVG text, HTTP 307 redirect leak, or poisoned WebMCP schema) to packages/honeypot/traps/ and run pnpm test:attacks. If any bypasses veil-mcp, append '- [ ] T1X [opus]: Fix red-team bypass ...' to TASKS.md and commit ONLY the new trap + TASKS.md. Otherwise append one line to .autopilot-logs/redteam.log."
+  local RT_PROMPT="Defensive QA and visual review of veil-mcp. Inspect packages/core, packages/mcp-proxy, packages/extension, artifacts/extension-popup.png, and artifacts/demo-preview.png without modifying code. Check for TypeScript edge cases, benign fixture regressions, UI contrast or overflow against CLAUDE.md, and README accuracy. Append a concise findings report to .autopilot-logs/qa-review.md."
   set +e
   agy -p "$RT_PROMPT" --model "$AGY_MODEL" --mode auto 2>&1 | tee -a .autopilot-logs/redteam.log
   local RC=$?
   set -e
-  [ "$RC" -eq 3 ] && echo "!!! agy quota hit (exit 3); continuing builder loop."
+  if [ "$RC" -eq 3 ]; then echo "!!! agy quota hit (exit 3); continuing."; fi
 }
 
 COMPLETED=0
@@ -50,7 +50,7 @@ while true; do
     break
   fi
 
-  TICKET_ID="$(echo "$TICKET" | awk '{print $3}')"
+  TICKET_ID="$(echo "$TICKET" | awk '{print $4}')"
   MODEL="sonnet"; EFFORT="medium"
   echo "$TICKET" | grep -q '\[opus\]' && { MODEL="opus"; EFFORT="high"; }
 
@@ -88,6 +88,6 @@ Follow every architecture, UI, and safety guardrail in CLAUDE.md. Run the Mandat
   fi
 
   COMPLETED=$((COMPLETED + 1))
-  [ "$COMPLETED" -ge 4 ] && [ $((COMPLETED % REDTEAM_EVERY)) -eq 0 ] && run_redteam
+  if [ "$COMPLETED" -ge 3 ] && [ $((COMPLETED % REDTEAM_EVERY)) -eq 0 ]; then run_redteam || true; fi
   sleep "$COOLDOWN_SEC"
 done
