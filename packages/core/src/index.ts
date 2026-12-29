@@ -1,2 +1,5 @@
-// Engine modules land in T03: visibilityDiff, unicodeScrub, taintWall, webmcpGuard.
-export {};
+export * from './patterns.js';
+export * from './taintWall.js';
+export * from './unicodeScrub.js';
+export * from './visibilityDiff.js';
+export * from './webmcpGuard.js';

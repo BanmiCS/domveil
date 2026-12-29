@@ -1,0 +1,147 @@
+export interface TaintWallOptions {
+  /** Origins that taint the session on any visit. */
+  readonly sensitiveOrigins?: readonly string[];
+  /** Origins that may always receive data, e.g. an identity provider. */
+  readonly trustedOrigins?: readonly string[];
+}
+
+export interface Visit {
+  readonly url: string;
+  /** The adapter saw credentials (session cookie, Authorization header) on this origin. */
+  readonly authenticated?: boolean;
+}
+
+export interface EgressRequest {
+  readonly url: string;
+  readonly method: string;
+  /** URL or origin of the document that caused the request. */
+  readonly initiator?: string;
+  /** True for document navigations (link, form, redirect), false for subresources. */
+  readonly navigation?: boolean;
+  /** Earlier URLs of this request when it is a redirect hop, oldest first. */
+  readonly redirectChain?: readonly string[];
+}
+
+export type BlockReason = 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload';
+
+export type EgressVerdict =
+  | { readonly action: 'allow' }
+  | { readonly action: 'block'; readonly reason: BlockReason; readonly destination: string };
+
+export interface TaintWall {
+  recordVisit(visit: Visit): void;
+  /** Registers a value seen on a sensitive page; it must never leave, in any common encoding. */
+  recordSecret(value: string): void;
+  check(request: EgressRequest): EgressVerdict;
+  taintedOrigins(): readonly string[];
+}
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const MIN_SECRET_CHARS = 4;
+const MIN_ENCODED_CHARS = 16;
+const MAX_VALUE_CHARS = 64;
+const MAX_QUERY_CHARS = 256;
+const EMAIL = /[^\s@/]+@[^\s@/]+\.[a-z]{2,}/i;
+
+/** Origin of an http(s) or ws(s) URL; null for schemes that never leave the browser. Throws on invalid URLs. */
+function originOf(url: string): string | null {
+  const parsed = new URL(url);
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return null;
+  return parsed.origin.replace(/^ws/, 'http');
+}
+
+function requireOrigin(url: string): string {
+  const origin = originOf(url);
+  if (origin === null) throw new Error(`not a network origin: ${url}`);
+  return origin;
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // Malformed escapes are judged as written.
+    return value;
+  }
+}
+
+const isReadable = (text: string): boolean => /^[\x20-\x7e\s]+$/.test(text);
+
+/** True when the value is base64, base64url or hex that unpacks to readable text. */
+function isEncodedText(value: string): boolean {
+  if (value.length < MIN_ENCODED_CHARS) return false;
+  if (/^(?:[0-9a-f]{2})+$/i.test(value)) {
+    return isReadable(value.replace(/../g, (pair) => String.fromCharCode(Number.parseInt(pair, 16))));
+  }
+  // "+" arrives as a space once a query string is form-decoded.
+  const base64 = value.replaceAll(' ', '+').replaceAll('-', '+').replaceAll('_', '/').replace(/=+$/, '');
+  if (!/^[A-Za-z0-9+/]+$/.test(base64) || base64.length % 4 === 1) return false;
+  return isReadable(atob(base64));
+}
+
+function encodings(secret: string): string[] {
+  const bytes = Array.from(new TextEncoder().encode(secret), (byte) => String.fromCharCode(byte)).join('');
+  const base64 = btoa(bytes).replace(/=+$/, '');
+  const hex = Array.from(bytes, (char) => char.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  return [secret, base64, base64.replaceAll('+', '-').replaceAll('/', '_'), hex];
+}
+
+export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
+  const sensitive = new Set((options.sensitiveOrigins ?? []).map(requireOrigin));
+  const trusted = new Set((options.trustedOrigins ?? []).map(requireOrigin));
+  const tainted = new Set<string>();
+  const secrets = new Set<string>();
+
+  function payloadReason(url: URL, navigationFromTainted: boolean): BlockReason | null {
+    const raw = `${url.hostname}${url.pathname}${url.search}${url.hash}`;
+    const decoded = safeDecode(raw);
+    const lowered = `${raw}\n${decoded}`.toLowerCase();
+    for (const secret of secrets) {
+      // Hostnames are case-folded by the URL parser, so compare case-insensitively.
+      if (encodings(secret).some((form) => lowered.includes(form.toLowerCase()))) return 'query-leak';
+    }
+    if (navigationFromTainted && (url.search !== '' || url.hash !== '')) return 'query-leak';
+    if (url.search.length > MAX_QUERY_CHARS || EMAIL.test(decoded)) return 'query-leak';
+
+    const values = [
+      ...Array.from(url.searchParams).flat(),
+      ...url.pathname.split('/').map(safeDecode),
+      safeDecode(url.hash.slice(1)),
+    ];
+    if (values.some(isEncodedText)) return 'encoded-payload';
+    const oversized = [...Array.from(url.searchParams.values()), ...url.hostname.split('.')];
+    return oversized.some((value) => value.length > MAX_VALUE_CHARS) ? 'query-leak' : null;
+  }
+
+  return {
+    recordVisit({ url, authenticated = false }) {
+      const origin = originOf(url);
+      if (origin !== null && (authenticated || sensitive.has(origin))) tainted.add(origin);
+    },
+
+    recordSecret(value) {
+      if (value.length < MIN_SECRET_CHARS) throw new Error(`secret shorter than ${MIN_SECRET_CHARS} characters`);
+      secrets.add(value);
+    },
+
+    check({ url, method, initiator, navigation = false, redirectChain = [] }) {
+      const destination = originOf(url);
+      if (destination === null || tainted.size === 0 || tainted.has(destination) || trusted.has(destination)) {
+        return { action: 'allow' };
+      }
+      const block = (reason: BlockReason): EgressVerdict => ({ action: 'block', reason, destination });
+      const isTainted = (source: string): boolean => {
+        const origin = source === 'null' ? null : originOf(source);
+        return origin !== null && tainted.has(origin);
+      };
+
+      if (redirectChain.some(isTainted)) return block('redirect-exfil');
+      // Judged by destination: an untrusted page posting to itself can carry data the agent read elsewhere.
+      if (!READ_METHODS.has(method.toUpperCase())) return block('cross-origin-write');
+      const reason = payloadReason(new URL(url), navigation && initiator !== undefined && isTainted(initiator));
+      return reason ? block(reason) : { action: 'allow' };
+    },
+
+    taintedOrigins: () => [...tainted],
+  };
+}
