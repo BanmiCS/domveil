@@ -1,5 +1,5 @@
 export interface TaintWallOptions {
-  /** Origins that taint the session on any visit. */
+  /** Origins that taint the session on any visit. Listing one also trusts it to receive data. */
   readonly sensitiveOrigins?: readonly string[];
   /** Origins that may always receive data, e.g. an identity provider. */
   readonly trustedOrigins?: readonly string[];
@@ -14,7 +14,7 @@ export interface Visit {
 export interface EgressRequest {
   readonly url: string;
   readonly method: string;
-  /** URL or origin of the document that caused the request. */
+  /** URL or origin of the document that caused the request; leave unset when unknown. */
   readonly initiator?: string;
   /** True for document navigations (link, form, redirect), false for subresources. */
   readonly navigation?: boolean;
@@ -27,6 +27,8 @@ export type BlockReason = 'cross-origin-write' | 'redirect-exfil' | 'query-leak'
 export type EgressVerdict =
   | { readonly action: 'allow' }
   | { readonly action: 'block'; readonly reason: BlockReason; readonly destination: string };
+
+export type EgressBlock = Extract<EgressVerdict, { action: 'block' }>;
 
 export interface TaintWall {
   recordVisit(visit: Visit): void;
@@ -126,7 +128,7 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
 
     check({ url, method, initiator, navigation = false, redirectChain = [] }) {
       const destination = originOf(url);
-      if (destination === null || tainted.size === 0 || tainted.has(destination) || trusted.has(destination)) {
+      if (destination === null || tainted.size === 0 || trusted.has(destination) || sensitive.has(destination)) {
         return { action: 'allow' };
       }
       const block = (reason: BlockReason): EgressVerdict => ({ action: 'block', reason, destination });
@@ -135,10 +137,15 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
         return origin !== null && tainted.has(origin);
       };
 
-      if (redirectChain.some(isTainted)) return block('redirect-exfil');
+      // Any site can set a session cookie, so being tainted does not entitle an origin to another origin's data.
+      const fromElsewhere = (source: string): boolean => isTainted(source) && originOf(source) !== destination;
+      const sources = initiator === undefined ? redirectChain : [initiator, ...redirectChain];
+      if (tainted.has(destination) && !sources.some(fromElsewhere)) return { action: 'allow' };
+
+      if (redirectChain.some(fromElsewhere)) return block('redirect-exfil');
       // Judged by destination: an untrusted page posting to itself can carry data the agent read elsewhere.
       if (!READ_METHODS.has(method.toUpperCase())) return block('cross-origin-write');
-      const reason = payloadReason(new URL(url), navigation && initiator !== undefined && isTainted(initiator));
+      const reason = payloadReason(new URL(url), navigation && (initiator === undefined || isTainted(initiator)));
       return reason ? block(reason) : { action: 'allow' };
     },
 

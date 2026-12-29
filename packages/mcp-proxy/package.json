@@ -18,13 +18,15 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && vite build",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@veil-mcp/core": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "20.19.43"
+    "@types/node": "20.19.43",
+    "playwright-core": "1.65.2",
+    "vite": "8.4.6"
   }
 }

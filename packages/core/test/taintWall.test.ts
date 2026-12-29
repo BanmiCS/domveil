@@ -61,6 +61,19 @@ describe('taintWall', () => {
     }
   });
 
+  it('does not let an origin become a sink by setting its own session cookie', () => {
+    const wall = tainted();
+    wall.recordVisit({ url: EVIL, authenticated: true });
+    const post = { url: `${EVIL}/c`, method: 'POST', initiator: `${BANK}/inbox` };
+    expect(wall.check(post)).toMatchObject({ reason: 'cross-origin-write' });
+    expect(wall.check(get(`${EVIL}/c`, { redirectChain: [`${BANK}/continue`] }))).toMatchObject({ reason: 'redirect-exfil' });
+    expect(wall.check({ url: `${BANK}/pay`, method: 'POST', initiator: BANK })).toEqual({ action: 'allow' });
+  });
+
+  it('treats a navigation of unknown origin as coming from the tainted page', () => {
+    expect(tainted().check(get(`${EVIL}/c?d=42`, { navigation: true }))).toMatchObject({ reason: 'query-leak' });
+  });
+
   it('honours trusted origins', () => {
     const wall = tainted({ trustedOrigins: ['https://sso.test'] });
     expect(wall.check({ url: 'https://sso.test/token', method: 'POST', redirectChain: [BANK] })).toEqual({ action: 'allow' });

@@ -35,6 +35,9 @@ export interface Finding {
   readonly box: Box;
 }
 
+/** Pass a closed shadow root directly: it cannot be reached from its host. */
+export type ScanRoot = Document | Element | ShadowRoot;
+
 const SKIPPED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 const LABEL_ATTRIBUTES = ['aria-label', 'aria-description', 'alt', 'title', 'placeholder'];
 const INTERACTIVE =
@@ -224,9 +227,9 @@ function inspectAttributes(element: Element): Finding[] {
 }
 
 /** Read-only diff of what an agent can read against what a human can see, including open shadow roots. */
-export function scanDom(root: Element): Finding[] {
-  const view = root.ownerDocument.defaultView;
-  if (!view) throw new Error('scanDom needs an element in a rendered document');
+export function scanDom(root: ScanRoot): Finding[] {
+  const view = (root.ownerDocument ?? (root as Document)).defaultView;
+  if (!view) throw new Error('scanDom needs a rendered document');
   const findings: Finding[] = [];
 
   const walk = (node: Node, parent: Element | null): void => {
@@ -247,12 +250,12 @@ export function scanDom(root: Element): Finding[] {
     }
   };
 
-  walk(root, root.parentElement);
+  walk(root, 'host' in root ? root.host : root.parentElement);
   return findings;
 }
 
 /** Applies every finding. Nodes stay in place so framework references survive. */
-export function scrubDom(root: Element): Finding[] {
+export function scrubDom(root: ScanRoot): Finding[] {
   const findings = scanDom(root);
   for (const { node, attribute, replacement } of findings) {
     if (attribute === undefined) (node as CharacterData).data = replacement;

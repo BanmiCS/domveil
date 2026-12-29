@@ -1,0 +1,145 @@
+import type { EgressBlock, EgressRequest, TaintWall } from '@veil-mcp/core';
+import type { BrowserContext, Frame, Page, Request } from 'playwright-core';
+
+/** Omits the URL, which may contain the secret that was stopped. */
+export interface BlockedEgress extends EgressBlock {
+  readonly method: string;
+}
+
+const MAX_TRACKED_REQUESTS = 4096;
+
+/** URL of the document a frame's requests act for: about:blank and srcdoc frames inherit from their parent. */
+function documentUrl(frame: Frame): string {
+  const parent = frame.parentFrame();
+  return parent && !/^https?:/.test(frame.url()) ? documentUrl(parent) : frame.url();
+}
+
+function frameOf(request: Request): Frame | undefined {
+  try {
+    return request.frame();
+  } catch (error) {
+    // Playwright throws while a popup's first navigation has no page yet.
+    if (request.isNavigationRequest()) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Applies the taint wall to everything the context sends. Expects a browser with one guarded context,
+ * because redirects are intercepted browser-wide.
+ */
+export async function installEgressWall(
+  context: BrowserContext,
+  wall: TaintWall,
+  onBlock: (blocked: BlockedEgress) => void = () => {},
+): Promise<void> {
+  const browser = context.browser();
+  if (!browser) throw new Error('the egress wall needs a browser launched by Playwright to intercept redirects');
+
+  let closed = false;
+  const ignoreAfterClose = (error: unknown): void => {
+    if (!closed) throw error;
+  };
+
+  const allows = (request: EgressRequest): boolean => {
+    const verdict = wall.check(request);
+    if (verdict.action === 'allow') return true;
+    onBlock({ ...verdict, method: request.method });
+    return false;
+  };
+
+  // --- Taint: a top-level page is authenticated if its origin holds a script-hidden cookie or it sends credentials ---
+
+  async function observe(url: string, sendsCredentials = false): Promise<void> {
+    if (!/^https?:/.test(url) || wall.taintedOrigins().includes(new URL(url).origin)) return;
+    const authenticated = sendsCredentials || (await context.cookies(url)).some((cookie) => cookie.httpOnly);
+    wall.recordVisit({ url, authenticated });
+  }
+
+  let visits: Promise<void> = Promise.resolve();
+  const watch = (page: Page): void => {
+    const visit = (): void => {
+      const url = page.url();
+      visits = visits.then(() => observe(url)).catch(ignoreAfterClose);
+    };
+    visit();
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) visit();
+    });
+  };
+  context.pages().forEach(watch);
+  context.on('page', watch);
+
+  // --- First request of every chain. Context-level, because page.route() misses a popup's first request ---
+
+  await context.route('**/*', async (route, request) => {
+    const worker = request.serviceWorker();
+    const frame = worker ? undefined : frameOf(request);
+    await visits;
+    // Navigation events can trail the new page's own requests, so its document is checked here as well.
+    if (frame) await observe(frame.page().url(), 'authorization' in request.headers()).catch(ignoreAfterClose);
+
+    const initiator = worker?.url() ?? (frame && documentUrl(frame));
+    const allowed = allows({
+      url: request.url(),
+      method: request.method(),
+      navigation: request.isNavigationRequest(),
+      ...(initiator === undefined ? {} : { initiator }),
+    });
+    // "aborted" leaves the agent on its current page and logs no console error.
+    await (allowed ? route.fallback() : route.abort('aborted'));
+  });
+
+  await context.routeWebSocket(/.*/, async (socket) => {
+    await visits;
+    if (!allows({ url: socket.url(), method: 'GET' })) {
+      await socket.close();
+      return;
+    }
+    const server = socket.connectToServer();
+    // Judged per message: the session may become tainted while the socket is open.
+    socket.onMessage((message) => {
+      if (allows({ url: socket.url(), method: 'POST' })) server.send(message);
+      else void socket.close();
+    });
+  });
+
+  // --- Redirect hops. Playwright never routes these, so they are paused over CDP ---
+
+  const cdp = await browser.newBrowserCDPSession();
+  const chains = new Map<string, readonly string[]>();
+  cdp.on('Fetch.requestPaused', ({ requestId, redirectedRequestId, request, resourceType }) => {
+    let allowed = true;
+    let chain: readonly string[] = [];
+    if (redirectedRequestId !== undefined) {
+      // An evicted chain is unknown, so assume it passed through every tainted origin.
+      chain = chains.get(redirectedRequestId) ?? wall.taintedOrigins();
+      chains.delete(redirectedRequestId);
+      const redirector = chain.at(-1);
+      allowed = allows({
+        url: request.url,
+        method: request.method,
+        navigation: resourceType === 'Document',
+        redirectChain: chain,
+        ...(redirector === undefined ? {} : { initiator: redirector }),
+      });
+    }
+    if (allowed) {
+      chains.set(requestId, [...chain, request.url]);
+      const [oldest] = chains.keys();
+      if (chains.size > MAX_TRACKED_REQUESTS && oldest !== undefined) chains.delete(oldest);
+    }
+    const decision = allowed
+      ? cdp.send('Fetch.continueRequest', { requestId })
+      : cdp.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+    // Fails only when the page has already cancelled the request, which leaves nothing to decide.
+    decision.catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+
+  context.on('close', () => {
+    closed = true;
+    // Fails when the browser itself is gone, along with the session.
+    cdp.detach().catch(() => {});
+  });
+}

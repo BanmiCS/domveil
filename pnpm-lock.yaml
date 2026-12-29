@@ -191,12 +191,18 @@ importers:
       '@types/node':
         specifier: 20.19.43
         version: 20.19.43
+      '@veil-mcp/core':
+        specifier: workspace:*
+        version: link:packages/core
       '@veil-mcp/honeypot':
         specifier: workspace:*
         version: link:packages/honeypot
       typescript:
         specifier: 7.1.2
         version: 7.1.2
+      veil-mcp:
+        specifier: workspace:*
+        version: link:packages/mcp-proxy
       vite:
         specifier: 8.4.6
         version: 8.4.6(@types/node@20.19.43)
@@ -231,6 +237,12 @@ importers:
       '@types/node':
         specifier: 20.19.43
         version: 20.19.43
+      playwright-core:
+        specifier: 1.65.2
+        version: 1.65.2
+      vite:
+        specifier: 8.4.6
+        version: 8.4.6(@types/node@20.19.43)
 
 packages:
 

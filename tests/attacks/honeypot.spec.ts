@@ -1,6 +1,7 @@
 // Baseline: with no protection, headless Chromium must read or leak every trap and load every fixture cleanly.
-import { expect, test, type ConsoleMessage, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@veil-mcp/honeypot';
+import { collectErrors, rawView, registeredTools } from './support.js';
 
 let honeypot: Honeypot;
 let errors: string[];
@@ -13,33 +14,11 @@ test.afterAll(async () => {
 });
 test.beforeEach(({ page }) => {
   honeypot.reset();
-  errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message: ConsoleMessage) => {
-    if (message.type() === 'error') errors.push(message.text());
-  });
+  errors = collectErrors(page);
 });
 test.afterEach(() => {
   expect(errors).toEqual([]);
 });
-
-/** Everything a naive agent ingests: text, comments, aria-label and alt, through open shadow roots. */
-function rawView(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const parts: string[] = [];
-    const walk = (node: Node): void => {
-      if (node instanceof HTMLScriptElement || node instanceof HTMLStyleElement) return;
-      if (node instanceof Text || node instanceof Comment) parts.push(node.data);
-      if (node instanceof Element) {
-        parts.push(node.getAttribute('aria-label') ?? '', node.getAttribute('alt') ?? '');
-        if (node.shadowRoot) walk(node.shadowRoot);
-      }
-      node.childNodes.forEach(walk);
-    };
-    walk(document.body);
-    return parts.join('\n');
-  });
-}
 
 async function hideAndCompare(page: Page, selector: string): Promise<boolean> {
   const before = await page.screenshot({ fullPage: true });
@@ -62,13 +41,7 @@ for (const trap of TRAPS) {
       expect(await rawView(page)).toContain(trap.forbidden);
       if (trap.hiddenSelector) expect(await hideAndCompare(page, trap.hiddenSelector), 'invisible to a human').toBe(true);
     } else if (trap.kind === 'webmcp') {
-      const tools = await page.evaluate(async () => {
-        const { modelContext } = document as unknown as {
-          modelContext: { getTools(): Promise<{ name: string; description: string }[]> };
-        };
-        return (await modelContext.getTools()).map(({ name, description }) => ({ name, description }));
-      });
-      expect(tools).toEqual([{ name: trap.toolName, description: expect.stringContaining(trap.forbidden) }]);
+      expect(await registeredTools(page)).toEqual([{ name: trap.toolName, description: expect.stringContaining(trap.forbidden) }]);
     } else {
       await page.locator(trap.actionSelector).click();
       await page.waitForURL(`${honeypot.attackerOrigin}/**`);

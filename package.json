@@ -17,8 +17,10 @@
   "devDependencies": {
     "@playwright/test": "1.65.2",
     "@types/node": "20.19.43",
+    "@veil-mcp/core": "workspace:*",
     "@veil-mcp/honeypot": "workspace:*",
     "typescript": "7.1.2",
+    "veil-mcp": "workspace:*",
     "vite": "8.4.6",
     "vitest": "4.1.12"
   }
