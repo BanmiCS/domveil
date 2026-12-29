@@ -1,4 +1,4 @@
-import { isHostileLabel, looksLikeInjection, unicodeScrub } from '@veil-mcp/core';
+import { isHostileLabel, looksLikeInjection, unicodeScrub } from '@domveil/core';
 
 export interface Sanitized {
   readonly text: string;
@@ -8,7 +8,7 @@ export interface Sanitized {
   readonly redacted: number;
 }
 
-export const REDACTED = '[removed by veil-mcp]';
+export const REDACTED = '[removed by domveil]';
 
 const QUOTED = /"(?:[^"\\]|\\.)*"/g;
 const IMAGE = /^\s*- '?img "((?:[^"\\]|\\.)*)"/;

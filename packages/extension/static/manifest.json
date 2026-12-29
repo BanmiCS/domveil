@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Veil",
+  "name": "Domveil",
   "version": "0.1.0",
   "description": "Strips hidden prompt injections from pages and shows where they were.",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "minimum_chrome_version": "119",
   "permissions": ["storage", "cookies"],
   "host_permissions": ["http://*/*", "https://*/*"],
@@ -16,5 +17,5 @@
       "match_origin_as_fallback": true
     }
   ],
-  "action": { "default_popup": "popup.html", "default_title": "Veil" }
+  "action": { "default_popup": "popup.html", "default_title": "Domveil", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } }
 }

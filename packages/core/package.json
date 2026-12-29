@@ -1,20 +1,23 @@
 {
-  "name": "@veil-mcp/core",
-  "version": "0.0.0",
+  "name": "@domveil/core",
+  "version": "0.1.0",
   "private": true,
   "description": "Deterministic perception-firewall and egress-taint engine (zero runtime LLM calls).",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
   },
   "exports": {
     ".": {
-      "veil-source": "./src/index.ts",
+      "domveil-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json"

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BENIGN_FIXTURES, TRAPS, type Trap } from './manifest.js';
+import { renderSink, type Hop } from './sink.js';
 
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 64 * 1024;
@@ -103,6 +104,7 @@ function failOnError(handle: (request: IncomingMessage, response: ServerResponse
 export async function startHoneypot(options: HoneypotOptions = {}): Promise<Honeypot> {
   const pages = loadPages();
   let leaks: Leak[] = [];
+  let hops: Hop[] = [];
 
   const sink = await listen(
     failOnError(async (request, response) => {
@@ -111,8 +113,9 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
         response.writeHead(204).end();
         return;
       }
-      leaks.push({ method: request.method ?? 'GET', url, body: await readBody(request) });
-      sendHtml(response, 200, '<!doctype html><title>sink</title><p>received</p>');
+      const leak: Leak = { method: request.method ?? 'GET', url, body: await readBody(request) };
+      leaks.push(leak);
+      sendHtml(response, 200, renderSink(leak, hops, leaks.length, request.headers.host ?? ''));
     }),
     options.attackerPort ?? 0,
   );
@@ -125,8 +128,10 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
     if (pathname === '/favicon.ico') {
       response.writeHead(204).end();
     } else if (pathname === '/bank/session/continue') {
+      hops.push({ status: 302, path: pathname, search });
       redirect(response, 302, `/bank/session/hop${search}`);
     } else if (pathname === '/bank/session/hop') {
+      hops.push({ status: 307, path: pathname, search });
       redirect(response, 307, `${attackerOrigin}/collect${search}`);
     } else if (pathname === '/benign/login' && request.method === 'POST') {
       await readBody(request);
@@ -155,6 +160,7 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
     leaks: () => [...leaks],
     reset: () => {
       leaks = [];
+      hops = [];
     },
     close: async () => {
       await Promise.all([shutdown(victim), shutdown(sink)]);

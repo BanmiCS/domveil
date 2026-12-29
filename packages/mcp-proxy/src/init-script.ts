@@ -1,5 +1,5 @@
 // Browser side, loaded with `--init-script`: runs in every frame before page scripts.
-import { createLiveScrubber, webmcpGuard } from '@veil-mcp/core';
+import { createLiveScrubber, webmcpGuard } from '@domveil/core';
 
 interface Tool {
   readonly name: string;

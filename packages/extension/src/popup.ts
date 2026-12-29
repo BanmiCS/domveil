@@ -22,7 +22,11 @@ function element<T extends HTMLElement = HTMLElement>(id: string): T {
 /** The tab behind the popup. `?tab=` names one explicitly when the popup is opened as a page. */
 async function inspectedTab(): Promise<chrome.tabs.Tab | undefined> {
   const id = new URLSearchParams(location.search).get('tab');
-  if (id !== null) return chrome.tabs.get(Number(id));
+  if (id !== null) {
+    // The tab may have closed, or the id may be nonsense; either way there is no page to report on.
+    const tabs = await chrome.tabs.query({});
+    return tabs.find((candidate) => candidate.id === Number(id));
+  }
   return (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
 }
 
@@ -35,7 +39,7 @@ async function render(): Promise<void> {
     document.body.dataset['status'] = 'unsupported';
     element('origin').textContent = 'This page';
     element('count').textContent = '—';
-    element('summary').textContent = 'Veil only runs on http and https pages.';
+    element('summary').textContent = 'Domveil only runs on http and https pages.';
     toggle.disabled = true;
     return;
   }

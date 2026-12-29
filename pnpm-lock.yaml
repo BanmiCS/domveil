@@ -185,6 +185,12 @@ importers:
 
   .:
     devDependencies:
+      '@domveil/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@domveil/honeypot':
+        specifier: workspace:*
+        version: link:packages/honeypot
       '@modelcontextprotocol/sdk':
         specifier: 1.32.3
         version: 1.32.3(zod@4.6.7)
@@ -200,18 +206,12 @@ importers:
       '@types/node':
         specifier: 20.19.43
         version: 20.19.43
-      '@veil-mcp/core':
+      domveil:
         specifier: workspace:*
-        version: link:packages/core
-      '@veil-mcp/honeypot':
-        specifier: workspace:*
-        version: link:packages/honeypot
+        version: link:packages/mcp-proxy
       typescript:
         specifier: 7.1.2
         version: 7.1.2
-      veil-mcp:
-        specifier: workspace:*
-        version: link:packages/mcp-proxy
       vite:
         specifier: 8.4.6
         version: 8.4.6(@types/node@20.19.43)
@@ -223,7 +223,7 @@ importers:
 
   packages/extension:
     dependencies:
-      '@veil-mcp/core':
+      '@domveil/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -241,10 +241,6 @@ importers:
         version: 20.19.43
 
   packages/mcp-proxy:
-    dependencies:
-      '@veil-mcp/core':
-        specifier: workspace:*
-        version: link:../core
     devDependencies:
       '@types/node':
         specifier: 20.19.43

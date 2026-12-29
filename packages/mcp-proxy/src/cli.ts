@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,11 @@ function onLine(stream: Readable, handle: (line: string) => void): void {
       if (line !== '') handle(line);
     }
   });
+}
+
+function version(): string {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  return manifest.version;
 }
 
 function run(options: CliOptions): void {
@@ -67,7 +73,7 @@ function run(options: CliOptions): void {
     if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_WRITE_AFTER_END') throw error;
   });
   child.on('error', (error) => {
-    console.error(`veil-mcp: cannot start ${command}: ${error.message}`);
+    console.error(`domveil: cannot start ${command}: ${error.message}`);
     process.exitCode = 1;
   });
   child.on('close', (code, signal) => {
@@ -80,8 +86,9 @@ function run(options: CliOptions): void {
 try {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) console.log(USAGE);
+  else if (args.includes('--version')) console.log(version());
   else run(parseOptions(args, process.env));
 } catch (error) {
-  console.error(`veil-mcp: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`domveil: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;
 }

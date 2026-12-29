@@ -48,12 +48,36 @@ const MIN_CONTRAST = 1.1;
 
 type Rgba = readonly [number, number, number, number];
 
-/** Computed colors arrive as rgb()/rgba(); other color spaces return null and are not judged. */
+let pixel: OffscreenCanvasRenderingContext2D | null | undefined;
+const converted = new Map<string, Rgba | null>();
+const MAX_CONVERTED = 1024;
+
+/** Lets the browser turn oklch(), lab(), color() and the like into sRGB by painting one pixel. */
+function convertColor(value: string): Rgba | null {
+  pixel ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  if (!pixel || !CSS.supports('color', value)) return null;
+  pixel.clearRect(0, 0, 1, 1);
+  pixel.fillStyle = value;
+  pixel.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
+  return [r!, g!, b!, a! / 255];
+}
+
+/** null for a paint that is not a color, such as an SVG gradient. */
 function parseColor(value: string): Rgba | null {
   const match = /^rgba?\(([^)]+)\)$/.exec(value);
-  if (!match) return null;
-  const [r, g, b, a = 1] = match[1]!.split(/[\s,/]+/).filter(Boolean).map(Number);
-  return r === undefined || g === undefined || b === undefined ? null : [r, g, b, a];
+  if (match) {
+    const [r, g, b, a = 1] = match[1]!.split(/[\s,/]+/).filter(Boolean).map(Number);
+    return r === undefined || g === undefined || b === undefined ? null : [r, g, b, a];
+  }
+  let color = converted.get(value);
+  if (color === undefined) {
+    color = convertColor(value);
+    // Animated colors would otherwise grow this for the life of the page.
+    if (converted.size >= MAX_CONVERTED) converted.clear();
+    converted.set(value, color);
+  }
+  return color;
 }
 
 function luminance([r, g, b]: Rgba): number {
@@ -83,13 +107,46 @@ function chain(element: Element): Element[] {
   return elements;
 }
 
+/** What the browser paints behind a page that sets no background: near-black once the page opts into dark mode. */
+function canvasColor(view: Window): Rgba {
+  const page = view.document.documentElement;
+  const declared = view.getComputedStyle(page).colorScheme;
+  const scheme =
+    declared === 'normal' ? (view.document.querySelector<HTMLMetaElement>('meta[name="color-scheme" i]')?.content ?? '') : declared;
+  const dark = /\bdark\b/.test(scheme) && (!/\blight\b/.test(scheme) || view.matchMedia('(prefers-color-scheme: dark)').matches);
+  return dark ? [18, 18, 18, 1] : [255, 255, 255, 1];
+}
+
+const centerOf = (box: DOMRect): readonly [number, number] => [box.x + box.width / 2, box.y + box.height / 2];
+
+const inViewport = ([x, y]: readonly [number, number], view: Window): boolean =>
+  x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight;
+
+/** Finds a positioned sibling painted behind text that is scrolled out of view, where hit testing does not work. */
+function hasSiblingBackdrop(element: Element, view: Window, box: DOMRect): boolean {
+  const [x, y] = centerOf(box);
+  return chain(element).some((ancestor) =>
+    Array.from(ancestor.parentElement?.children ?? []).some((sibling) => {
+      if (sibling === ancestor) return false;
+      const rect = sibling.getBoundingClientRect();
+      if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return false;
+      const style = view.getComputedStyle(sibling);
+      if (style.position === 'static' || style.visibility !== 'visible' || Number(style.opacity) <= 0.5) return false;
+      return (
+        ['IMG', 'VIDEO', 'CANVAS'].includes(sibling.tagName) ||
+        style.backgroundImage !== 'none' ||
+        (parseColor(style.backgroundColor)?.[3] ?? 1) > 0.5
+      );
+    }),
+  );
+}
+
 /** null when an image or gradient makes the backdrop unknowable. */
 function backdrop(element: Element, view: Window, box: DOMRect): Rgba | null {
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
+  const center = centerOf(box);
   const root = element.getRootNode() as Document | ShadowRoot;
   // Painted order catches backgrounds from siblings; it is only available inside the viewport.
-  const painted = x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight ? root.elementsFromPoint(x, y) : [];
+  const painted = inViewport(center, view) ? root.elementsFromPoint(...center) : [];
   const start = painted.indexOf(element);
   const behind = start === -1 ? chain(element) : [...painted.slice(start), ...chain(element)];
   for (const candidate of behind) {
@@ -100,7 +157,7 @@ function backdrop(element: Element, view: Window, box: DOMRect): Rgba | null {
     if (color && color[3] > 0.5) return color;
     if (!color) return null;
   }
-  return [255, 255, 255, 1];
+  return canvasColor(view);
 }
 
 function clipsEverything(style: CSSStyleDeclaration): boolean {
@@ -148,27 +205,32 @@ function hiddenReason(text: Text, parent: Element, view: Window): HiddenReason |
 
   if (styles.some((s) => s.display === 'none')) return 'not-rendered';
   if (style.visibility !== 'visible') return 'invisible';
-  if (styles.reduce((opacity, s) => opacity * Number(s.opacity), 1) < MIN_OPACITY) return 'transparent';
-  if (Number.parseFloat(style.fontSize) < MIN_FONT_PX) return 'tiny-font';
-  if (styles.some(clipsEverything)) return 'clipped';
+  // An element without a box cannot fade or clip its children.
+  const boxed = styles.filter((s) => s.display !== 'contents');
+  if (boxed.reduce((opacity, s) => opacity * Number(s.opacity), 1) < MIN_OPACITY) return 'transparent';
+  const isSvg = parent.namespaceURI === 'http://www.w3.org/2000/svg';
+  const fontSize = Number.parseFloat(style.fontSize);
+  // SVG font sizes are in user units, which a viewBox may scale up; the rendered size is judged below.
+  if (fontSize === 0 || (!isSvg && fontSize < MIN_FONT_PX)) return 'tiny-font';
+  if (boxed.some(clipsEverything)) return 'clipped';
 
   const range = text.ownerDocument.createRange();
   range.selectNodeContents(text);
   const rects = Array.from(range.getClientRects());
   if (rects.length === 0) return 'not-rendered';
   if (rects.every((rect) => rect.width <= 1 || rect.height <= 1)) return 'clipped';
+  if (isSvg && rects.every((rect) => rect.height < MIN_FONT_PX)) return 'tiny-font';
 
   const collapsed = elements.some((element, index) => {
     const s = styles[index]!;
     if (element === view.document.body || element === view.document.documentElement) return false;
-    if (s.overflowX === 'visible' && s.overflowY === 'visible') return false;
+    if (s.display === 'contents' || (s.overflowX === 'visible' && s.overflowY === 'visible')) return false;
     const box = element.getBoundingClientRect();
     return box.width <= 1 || box.height <= 1;
   });
   if (collapsed) return 'clipped';
   if (isOffScreen(rects, elements, view)) return 'off-screen';
 
-  const isSvg = parent.namespaceURI === 'http://www.w3.org/2000/svg';
   const paint = isSvg ? style.fill : style.getPropertyValue('-webkit-text-fill-color') || style.color;
   if (isSvg && paint === 'none' && style.stroke === 'none') return 'transparent';
   const color = parseColor(paint);
@@ -180,7 +242,36 @@ function hiddenReason(text: Text, parent: Element, view: Window): HiddenReason |
   if (!background) return null;
   if (color[3] < MIN_OPACITY) return 'transparent';
   // SVG shapes paint the backdrop with `fill`, which the walk above cannot see.
-  return !isSvg && contrast(color, background) < MIN_CONTRAST ? 'color-match' : null;
+  if (isSvg || contrast(color, background) >= MIN_CONTRAST) return null;
+  return !inViewport(centerOf(rects[0]!), view) && hasSiblingBackdrop(parent, view, rects[0]!) ? null : 'color-match';
+}
+
+/** Hidden text a control may keep, by control or shadow root. Valid for one scan. */
+type LabelCache = Map<Node, boolean>;
+
+/**
+ * Icon buttons and links carry short hidden names such as "Close menu" or "(opens in new tab)". All hidden text of
+ * the control counts together, so an instruction cannot be spread over several short pieces.
+ */
+function hidesOnlyShortLabel(node: Text, control: Element, view: Window, cache: LabelCache): boolean {
+  const scope = control.contains(node) ? control : node.getRootNode();
+  let short = cache.get(scope);
+  if (short === undefined) {
+    const texts = view.document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let hidden = '';
+    short = !looksLikeInjection(control.textContent ?? '');
+    while (short && texts.nextNode()) {
+      const text = texts.currentNode as Text;
+      const parent = text.parentElement;
+      if (text.data.trim() === '' || !parent || SKIPPED.has(parent.tagName)) continue;
+      const reason = hiddenReason(text, parent, view);
+      if (reason === null || reason === 'not-rendered') continue;
+      hidden += ` ${text.data}`;
+      short = isShortLabel(hidden);
+    }
+    cache.set(scope, short);
+  }
+  return short && isShortLabel(node.data);
 }
 
 function boxOf(element: Element | null): Box {
@@ -188,7 +279,7 @@ function boxOf(element: Element | null): Box {
   return { x, y, width, height };
 }
 
-function inspectText(node: Text, parent: Element, view: Window): Finding | null {
+function inspectText(node: Text, parent: Element, view: Window, labels: LabelCache): Finding | null {
   const original = node.data;
   if (original.trim() === '') return null;
   const found = (reason: FindingReason, replacement: string): Finding => ({
@@ -200,12 +291,10 @@ function inspectText(node: Text, parent: Element, view: Window): Finding | null 
   });
 
   const reason = hiddenReason(node, parent, view);
-  const control = chain(parent).find((element) => element.matches(INTERACTIVE));
-  const keep =
-    reason === null ||
-    (reason === 'not-rendered' && !looksLikeInjection(original)) ||
-    (control !== undefined && isShortLabel(control.textContent ?? ''));
-  if (!keep) return found(reason, '');
+  if (reason !== null && (reason !== 'not-rendered' || looksLikeInjection(original))) {
+    const control = chain(parent).find((element) => element.matches(INTERACTIVE));
+    if (!control || !hidesOnlyShortLabel(node, control, view, labels)) return found(reason, '');
+  }
 
   const scrubbed = unicodeScrub(original).text;
   return scrubbed === original ? null : found('unicode', scrubbed);
@@ -231,10 +320,11 @@ export function scanDom(root: ScanRoot): Finding[] {
   const view = (root.ownerDocument ?? (root as Document)).defaultView;
   if (!view) throw new Error('scanDom needs a rendered document');
   const findings: Finding[] = [];
+  const labels: LabelCache = new Map();
 
   const walk = (node: Node, parent: Element | null): void => {
     if (node.nodeType === node.TEXT_NODE) {
-      const finding = parent && inspectText(node as Text, parent, view);
+      const finding = parent && inspectText(node as Text, parent, view, labels);
       if (finding) findings.push(finding);
     } else if (node.nodeType === node.COMMENT_NODE) {
       const { data } = node as Comment;

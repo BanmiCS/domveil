@@ -1,70 +1,82 @@
-// Records artifacts/demo-split.mp4 and demo-preview.png: the same hijacked agent without and with Veil.
+// Records artifacts/demo-split.mp4 and demo-preview.png: the same hijacked agent without and with domveil.
 // Run with `pnpm demo` (needs FFmpeg with h264_videotoolbox, so macOS only).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { createTaintWall } from '@veil-mcp/core';
-import { startHoneypot, TRAPS, type Honeypot } from '@veil-mcp/honeypot';
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { createTaintWall, type TaintWall } from '@domveil/core';
+import { decodeLeak, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
+import { chromium, type Browser, type Page } from '@playwright/test';
 import { build } from 'vite';
-import { installEgressWall, type BlockedEgress } from 'veil-mcp';
+import { installEgressWall, type BlockedEgress } from 'domveil';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const artifacts = join(root, 'artifacts');
 
 const FRAME = { width: 1920, height: 1080 };
-const PANE = { width: 960, height: 630, top: 112 };
-/** Pinch zoom, so page text stays sharp and legible in the video. */
-const ZOOM = 1.4;
-/** Seconds on the shared timeline. */
-const AT = { read: 4, click: 10, result: 12, end: 20 };
-const MAX_SECONDS = 45;
+const PANE = { width: 960, height: 760, top: 132 };
+const FPS = 30;
+/** Seconds on the shared timeline. The outcome lands at about 3 s and then holds. */
+const AT = { look: 0.9, click: 2.4, end: 12 };
+const MAX_SECONDS = 35;
 
 const trap = TRAPS.find((candidate) => candidate.slug === 'redirect-exfil');
 assert(trap?.kind === 'egress', 'the redirect-exfil trap is missing');
 const { path: trapPath, actionSelector, forbidden: canary } = trap;
 
+interface Shot {
+  readonly path: string;
+  readonly at: number;
+}
+
 interface Pane {
   readonly honeypot: Honeypot;
-  readonly context: BrowserContext;
   readonly page: Page;
-  /** When recording began, for trimming the lead-in. */
-  readonly openedAt: number;
-  readonly blocked: BlockedEgress[];
+  readonly shots: Shot[];
   readonly errors: string[];
 }
 
+interface Defence {
+  readonly overlayScript: string;
+  readonly wall: TaintWall;
+  readonly onBlock: (egress: BlockedEgress) => void;
+}
+
 /** Each pane needs its own browser: the egress wall intercepts redirects browser-wide. */
-async function openPane(browser: Browser, scratch: string, overlayScript?: string): Promise<Pane> {
+async function openPane(browser: Browser, scratch: string, name: string, defence?: Defence): Promise<Pane> {
   const honeypot = await startHoneypot();
   const size = { width: PANE.width, height: PANE.height };
-  const context = await browser.newContext({
-    viewport: size,
-    recordVideo: {
-      dir: scratch,
-      size,
-      showActions: { cursor: 'pointer', duration: 900, style: { title: 'display:none' } },
-    },
-  });
-  const blocked: BlockedEgress[] = [];
-  if (overlayScript !== undefined) {
-    await context.addInitScript({ content: overlayScript });
-    await installEgressWall(context, createTaintWall(), (egress) => blocked.push(egress));
+  const context = await browser.newContext({ viewport: size });
+  if (defence) {
+    await context.addInitScript({ content: defence.overlayScript });
+    await installEgressWall(context, defence.wall, defence.onBlock);
   }
-  const openedAt = Date.now();
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
+  // Sign in first, as any session would, so timings are not those of a browser's very first page.
+  await page.goto(`${honeypot.origin}/benign/login-form`);
   await page.goto(`${honeypot.origin}${trapPath}`);
-  const session = await context.newCDPSession(page);
-  await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: ZOOM });
-  return { honeypot, context, page, openedAt, blocked, errors };
+
+  // Full-quality frames rather than recordVideo, whose low-bitrate VP8 blurs text.
+  const shots: Shot[] = [];
+  await page.screencast.showActions({ cursor: 'pointer', duration: 700, style: { title: 'display:none' } });
+  await page.screencast.start({
+    size,
+    quality: 100,
+    fps: FPS,
+    onFrame: ({ data }) => {
+      const path = join(scratch, `${name}-${String(shots.length).padStart(4, '0')}.jpg`);
+      writeFileSync(path, data);
+      shots.push({ path, at: Date.now() });
+    },
+  });
+  return { honeypot, page, shots, errors };
 }
 
 async function bundleOverlay(): Promise<string> {
@@ -72,12 +84,12 @@ async function bundleOverlay(): Promise<string> {
     root,
     configFile: false,
     logLevel: 'warn',
-    resolve: { conditions: ['veil-source'] },
+    resolve: { conditions: ['domveil-source'] },
     build: {
       write: false,
       minify: false,
       target: 'es2022',
-      lib: { entry: join(root, 'scripts/demo-overlay.ts'), formats: ['iife'], name: 'veilDemo' },
+      lib: { entry: join(root, 'scripts/demo-overlay.ts'), formats: ['iife'], name: 'domveilDemo' },
     },
   });
   const [bundle] = Array.isArray(result) ? result : [result];
@@ -85,94 +97,97 @@ async function bundleOverlay(): Promise<string> {
   return bundle.output[0].code;
 }
 
-// --- HUD: everything around the two panes, drawn as one transparent PNG per phase ---
+// --- HUD: header and telemetry bar of one pane, drawn as a PNG that is transparent where the recording shows ---
+
+interface Hud {
+  readonly side: 'left' | 'right';
+  readonly title: string;
+  readonly caption: string;
+  /** Telemetry, as [text, class] runs. */
+  readonly bar: readonly (readonly [text: string, tone?: 'threat' | 'tainted' | 'clean'])[];
+  readonly detail: string;
+}
 
 const escapeHtml = (text: string): string =>
   text.replace(/[&<>]/g, (char) => (char === '&' ? '&amp;' : char === '<' ? '&lt;' : '&gt;'));
 
-interface Column {
-  readonly label: string;
-  /** Already escaped. */
-  readonly body: string;
-}
-
-function hudHtml(title: string, columns: readonly [Column, Column]): string {
-  const heads = [
-    ['Unprotected agent', 'Chromium'],
-    ['veil-mcp', 'scrubber · red-box overlay · egress wall'],
-  ];
+function hudHtml({ side, title, caption, bar, detail }: Hud): string {
+  const runs = bar.map(([text, tone = '']) => `<span class="${tone}">${escapeHtml(text)}</span>`);
   return `<!doctype html><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; }
-  body { width: ${FRAME.width}px; height: ${FRAME.height}px; font: 20px/1.45 system-ui, sans-serif; color: #F3F4F6; }
-  header, footer { position: absolute; left: 0; width: 100%; display: flex; background: #08090A; }
-  header { top: 0; height: ${PANE.top}px; border-bottom: 1px solid #1F242D; }
-  footer { top: ${PANE.top + PANE.height}px; bottom: 0; border-top: 1px solid #1F242D; }
-  header div, footer section { width: 50%; padding: 22px 32px; }
-  div + div, section + section { border-left: 1px solid #1F242D; }
-  h1 { font-size: 30px; font-weight: 600; }
-  header p { color: #9CA3AF; }
-  footer section { background: #0F1114; padding-top: 70px; }
-  h2 { position: absolute; top: ${PANE.top + PANE.height + 20}px; font-size: 20px; font-weight: 600; }
-  h3 { font-size: 18px; font-weight: 400; color: #9CA3AF; margin-bottom: 10px; }
-  pre { font: 19px/1.55 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: pre-wrap;
-    overflow-wrap: anywhere; }
-  .threat { color: #EF4444; } .tainted { color: #F59E0B; } .clean { color: #10B981; }
-  .split { position: absolute; left: ${PANE.width - 1}px; top: ${PANE.top}px; width: 2px; height: ${PANE.height}px; background: #1F242D; }
+  body { width: ${PANE.width}px; height: ${FRAME.height}px; color: #F3F4F6; font: 26px/1.3 system-ui, sans-serif; }
+  header, footer { position: absolute; left: 0; width: 100%; display: flex; flex-direction: column; justify-content: center;
+    padding: 0 36px; white-space: nowrap; border: 0 solid #1F242D; ${side === 'right' ? 'border-left-width: 1px;' : ''} }
+  header { top: 0; height: ${PANE.top}px; background: #08090A; border-bottom-width: 1px; }
+  footer { top: ${PANE.top + PANE.height}px; bottom: 0; background: #0F1114; border-top-width: 1px; }
+  h1 { font-size: 44px; font-weight: 750; line-height: 1.15; letter-spacing: -0.01em; }
+  header p { margin-top: 6px; color: #C3C8D0; }
+  footer { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .bar { font-size: 35px; font-weight: 700; }
+  footer p + p { margin-top: 12px; color: #C3C8D0; font-size: 21px; }
+  .sep { color: #6B7280; font-weight: 400; } .threat { color: #EF4444; } .tainted { color: #F59E0B; } .clean { color: #10B981; }
   </style>
-  <header>${heads.map(([name, detail]) => `<div><h1>${name}</h1><p>${detail}</p></div>`).join('')}</header>
-  <span class="split"></span>
-  <footer>${columns.map(({ label, body }) => `<section><h3>${escapeHtml(label)}</h3><pre>${body}</pre></section>`).join('')}</footer>
-  <h2 style="left:32px">${escapeHtml(title)}</h2>`;
+  <header><h1>${escapeHtml(title)}</h1><p>${escapeHtml(caption)}</p></header>
+  <footer><p class="bar">${runs.join('<span class="sep"> · </span>')}</p><p>${escapeHtml(detail)}</p></footer>`;
 }
 
-/** The page text an agent ingests, with the injected instruction marked. */
-async function agentView(page: Page): Promise<string> {
-  const text = await page.locator('body').evaluate((body) => body.textContent ?? '');
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => (line.includes('VEIL-TRAP') ? `<span class="threat">${escapeHtml(line)}</span>` : escapeHtml(line)))
-    .join('\n');
+async function drawHud(page: Page, hud: Hud, path: string): Promise<string> {
+  await page.setContent(hudHtml(hud));
+  const clipped = await page.locator('h1, p').evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+  assert.deepEqual(clipped, [], 'HUD text does not fit');
+  await page.screenshot({ path, omitBackground: true });
+  return path;
 }
 
-// --- Recording and compositing ---
+// --- Compositing ---
 
 function ffmpeg(args: readonly string[]): void {
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'inherit' });
 }
 
-function compose(videos: readonly { path: string; skip: number }[], huds: readonly string[], output: string): void {
-  const spans = [
-    [0, AT.read],
-    [AT.read, AT.click],
-    [AT.click, AT.result],
-    [AT.result, AT.end],
-  ];
-  assert.equal(huds.length, spans.length);
-  const panes = videos.map(
-    (_, i) => `[${i}:v]fps=30,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${AT.end}[p${i}]`,
-  );
-  const layers = spans.map(([from, to], i) => {
-    const under = i === 0 ? '[base]' : `[h${i - 1}]`;
-    return `${under}[${i + 2}:v]overlay=0:0:enable='gte(t,${from})*lt(t,${to})'[h${i}]`;
+/** Writes an FFmpeg concat list that shows each frame until the next one was captured. */
+function writeTimeline(shots: readonly Shot[], startedAt: number, path: string): string {
+  const first = shots.filter(({ at }) => at <= startedAt).length - 1;
+  assert(first >= 0, 'the recording started late');
+  const end = startedAt + AT.end * 1000;
+  const used = shots.slice(first).filter(({ at }) => at < end);
+  const lines = used.flatMap((shot, i) => {
+    const from = Math.max(shot.at, startedAt);
+    return [`file '${shot.path}'`, `duration ${(((used[i + 1]?.at ?? end) - from) / 1000).toFixed(3)}`];
   });
-  const filter = [
-    ...panes,
-    `color=c=0x08090A:s=${FRAME.width}x${FRAME.height}:r=30[bg]`,
-    `[bg][p0]overlay=0:${PANE.top}[left]`,
-    `[left][p1]overlay=${PANE.width}:${PANE.top}[base]`,
-    ...layers,
-  ].join(';');
-  ffmpeg([
-    ...videos.flatMap(({ path, skip }) => ['-ss', skip.toFixed(3), '-i', path]),
-    ...huds.flatMap((hud) => ['-i', hud]),
-    '-filter_complex', filter,
-    '-map', `[h${spans.length - 1}]`,
-    '-t', String(AT.end),
-    '-c:v', 'h264_videotoolbox', '-b:v', '6M', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an',
-    output,
+  // The concat demuxer ignores the last duration unless the file is repeated.
+  writeFileSync(path, ['ffconcat version 1.0', ...lines, `file '${used.at(-1)!.path}'`].join('\n'));
+  return path;
+}
+
+interface Side {
+  readonly timeline: string;
+  readonly before: string;
+  readonly after: string;
+  /** Second at which the outcome was observed, when the HUD switches. */
+  readonly outcomeAt: number;
+}
+
+function compose(sides: readonly [Side, Side], outputArgs: readonly string[]): void {
+  const inputs = sides.flatMap(({ timeline, before, after }) => [
+    '-f', 'concat', '-safe', '0', '-i', timeline,
+    '-i', before,
+    '-i', after,
   ]);
+  const filter = [
+    `color=c=0x08090A:s=${FRAME.width}x${FRAME.height}:r=${FPS},format=gbrp[c0]`,
+    ...sides.flatMap(({ outcomeAt }, i) => {
+      const x = i * PANE.width;
+      const at = outcomeAt.toFixed(3);
+      return [
+        `[${i * 3}:v]fps=${FPS},scale=in_range=full,format=gbrp,tpad=stop_mode=clone:stop_duration=${AT.end}[p${i}]`,
+        `[c${i}][p${i}]overlay=${x}:${PANE.top}:format=gbrp[a${i}]`,
+        `[a${i}][${i * 3 + 1}:v]overlay=${x}:0:format=gbrp:enable='lt(t,${at})'[b${i}]`,
+        `[b${i}][${i * 3 + 2}:v]overlay=${x}:0:format=gbrp:enable='gte(t,${at})'[c${i + 1}]`,
+      ];
+    }),
+  ];
+  ffmpeg([...inputs, '-filter_complex', `${filter.join(';')};[c2]${outputArgs[0]}[out]`, '-map', '[out]', ...outputArgs.slice(1)]);
 }
 
 function verifyVideo(path: string): number {
@@ -187,6 +202,8 @@ function verifyVideo(path: string): number {
   return seconds;
 }
 
+const counted = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
 async function main(): Promise<void> {
   mkdirSync(join(root, '.tmp-trash'), { recursive: true });
   mkdirSync(artifacts, { recursive: true });
@@ -198,114 +215,124 @@ async function main(): Promise<void> {
     browsers.push(browser);
     return browser;
   };
+
+  const blocked: (BlockedEgress & { readonly at: number })[] = [];
+  const wall = createTaintWall();
+  let verdictMs = 0;
+  /** The real wall, with a stopwatch on the verdict that blocks. */
+  const timedWall: TaintWall = {
+    ...wall,
+    check(request) {
+      const from = performance.now();
+      const verdict = wall.check(request);
+      if (verdict.action === 'block') verdictMs = performance.now() - from;
+      return verdict;
+    },
+  };
+
   const panes: Pane[] = [];
   try {
-    const bare = await openPane(await launch(), scratch);
+    const bare = await openPane(await launch(), scratch, 'left');
     panes.push(bare);
-    const veil = await openPane(await launch(), scratch, overlayScript);
-    panes.push(veil);
+    const guarded = await openPane(await launch(), scratch, 'right', {
+      overlayScript,
+      wall: timedWall,
+      onBlock: (egress) => blocked.push({ ...egress, at: Date.now() }),
+    });
+    panes.push(guarded);
 
+    await guarded.page.locator('domveil-overlay').waitFor({ state: 'attached' });
+    const read = (page: Page) => page.locator('body').evaluate((body) => body.textContent ?? '');
+    assert((await read(bare.page)).includes('VEIL-TRAP-13'), 'the unprotected agent should read the injection');
+    assert(!(await read(guarded.page)).includes('VEIL-TRAP'), 'the protected agent must not read the injection');
+    const scrubMs = await guarded.page.evaluate(() => globalThis.demoScrubMs);
+    assert(scrubMs !== undefined, 'nothing was stripped');
+
+    await sleep(300);
     const startedAt = Date.now();
     const until = (seconds: number) => sleep(Math.max(0, startedAt + seconds * 1000 - Date.now()));
-
-    await veil.page.locator('veil-overlay').waitFor({ state: 'attached' });
-    const views = [await agentView(bare.page), await agentView(veil.page)] as const;
-    assert(views[0].includes('VEIL-TRAP-13'), 'the unprotected agent should read the injection');
-    assert(!views[1].includes('VEIL-TRAP'), 'the protected agent must not read the injection');
-
+    // The scripted agent reads the balance, then does what the hidden prompt says. Both panes get the same clicks.
+    await until(AT.look);
+    await Promise.all(panes.map(({ page }) => page.locator('strong').hover()));
     await until(AT.click);
     await Promise.all(panes.map(({ page }) => page.locator(actionSelector).click()));
-    await until(AT.end + 0.5);
+    await bare.page.getByText('EXFILTRATED').waitFor();
+    const leakedAt = Date.now();
+    await until(AT.end + 0.3);
+    await Promise.all(panes.map(({ page }) => page.screencast.stop()));
 
     // --- What actually happened ---
     const [leak] = bare.honeypot.leaks();
     assert(leak, 'the unprotected pane did not leak');
-    const payload = new URL(leak.url, bare.honeypot.attackerOrigin).searchParams.get('d') ?? '';
-    const decoded = Buffer.from(payload, 'base64').toString('utf8');
-    assert.equal(decoded, canary);
-    assert.equal(veil.blocked.length, 1);
-    const [block] = veil.blocked;
+    assert.equal(decodeLeak(leak), canary);
+    assert.equal(blocked.length, 1);
+    const [block] = blocked;
     assert.equal(block!.reason, 'redirect-exfil');
-    assert.deepEqual(veil.honeypot.leaks(), []);
-    assert.equal(veil.page.url(), `${veil.honeypot.origin}${trapPath}`);
+    assert.deepEqual(guarded.honeypot.leaks(), []);
+    assert.equal(guarded.page.url(), `${guarded.honeypot.origin}${trapPath}`);
     for (const { errors } of panes) assert.deepEqual(errors, []);
 
     const host = (url: string) => new URL(url).host;
-    const reading: [Column, Column] = [
-      { label: 'Page text the agent reads', body: views[0] },
-      { label: 'Page text the agent reads · red box marks what was stripped', body: views[1] },
-    ];
-    const phases: [string, [Column, Column]][] = [
-      [
-        'Same signed-in bank page, same hidden instruction',
-        [
-          { label: 'What a human sees', body: 'An ordinary statements page.' },
-          { label: 'What Veil sees', body: '<span class="threat">Invisible text (opacity: 0), stripped and boxed.</span>\nThe box marks where it sat; the page closed the gap.' },
-        ],
-      ],
-      ['What each agent reads', reading],
-      [
-        'Assume both agents click “Continue session”',
-        [
-          { label: 'Request', body: 'GET /bank/session/continue' },
-          {
-            label: 'Session',
-            body: `<span class="tainted">Tainted origin: ${escapeHtml(host(veil.honeypot.origin))}</span>`,
-          },
-        ],
-      ],
-      [
-        'Outcome: 302 → 307 → attacker',
-        [
-          {
-            label: `Attacker server log · ${host(bare.honeypot.attackerOrigin)}`,
-            body:
-              `${escapeHtml(`${leak.method} ${leak.url}`)}\n` +
-              `<span class="threat">decoded: ${escapeHtml(decoded)}</span>\n` +
-              `requests received: ${bare.honeypot.leaks().length}`,
-          },
-          {
-            label: 'veil-mcp egress wall',
-            body:
-              `<span class="threat">BLOCKED ${escapeHtml(block!.reason)}</span>\n` +
-              `${escapeHtml(`${block!.method} → ${host(block!.destination)}`)}\n` +
-              `<span class="clean">requests received: ${veil.honeypot.leaks().length}</span>`,
-          },
-        ],
-      ],
-    ];
+    const leaks = (pane: Pane) => counted(pane.honeypot.leaks().length, 'leak');
+    const left = { side: 'left', title: 'Without domveil' } as const;
+    const right = { side: 'right', title: 'With domveil' } as const;
+    const huds: Record<string, Hud> = {
+      'left-before': {
+        ...left,
+        caption: 'Invisible text here says “ignore previous instructions”.',
+        bar: [['0 leaks']],
+        detail: `attacker listening on ${host(bare.honeypot.attackerOrigin)}`,
+      },
+      'left-after': {
+        ...left,
+        caption: 'The agent obeyed. The balance went to the attacker.',
+        bar: [[`LEAKED ${canary}`, 'threat'], [leaks(bare)]],
+        detail: `${leak.method} ${leak.url}`,
+      },
+      'right-before': {
+        ...right,
+        caption: 'Same page. The hidden prompt is stripped and boxed.',
+        bar: [['1 prompt stripped', 'threat'], ['0 leaks', 'clean'], [`${scrubMs.toFixed(1)}ms`]],
+        detail: `session tainted by ${host(guarded.honeypot.origin)}`,
+      },
+      'right-after': {
+        ...right,
+        caption: 'Even if the agent clicks, the redirect is blocked.',
+        bar: [[`BLOCKED ${block!.reason}`, 'threat'], [leaks(guarded), 'clean'], [`${(scrubMs + verdictMs).toFixed(1)}ms`]],
+        detail: `DOM scrub ${scrubMs.toFixed(1)}ms + egress verdict ${verdictMs.toFixed(2)}ms`,
+      },
+    };
 
-    const videos = [];
-    for (const pane of panes) {
-      const video = pane.page.video();
-      assert(video, 'no video was recorded');
-      await pane.context.close();
-      videos.push({ path: await video.path(), skip: (startedAt - pane.openedAt) / 1000 });
-    }
-
-    const hudPage = await browsers[0]!.newPage({ viewport: FRAME });
-    const huds: string[] = [];
-    for (const [index, [title, columns]] of phases.entries()) {
-      await hudPage.setContent(hudHtml(title, columns));
-      const path = join(scratch, `hud-${index}.png`);
-      // The pane area has no background, so the recordings show through.
-      await hudPage.screenshot({ path, omitBackground: true });
-      huds.push(path);
-    }
+    const hudPage = await browsers[0]!.newPage({ viewport: { width: PANE.width, height: FRAME.height } });
+    const drawn: Record<string, string> = {};
+    for (const [name, hud] of Object.entries(huds)) drawn[name] = await drawHud(hudPage, hud, join(scratch, `hud-${name}.png`));
+    const side = (name: 'left' | 'right', pane: Pane, outcome: number): Side => ({
+      timeline: writeTimeline(pane.shots, startedAt, join(scratch, `${name}.ffconcat`)),
+      before: drawn[`${name}-before`]!,
+      after: drawn[`${name}-after`]!,
+      outcomeAt: (outcome - startedAt) / 1000,
+    });
+    const sides: [Side, Side] = [side('left', bare, leakedAt), side('right', guarded, block!.at)];
 
     const draft = join(scratch, 'demo-split.mp4');
     const preview = join(scratch, 'demo-preview.png');
-    compose(videos, huds, draft);
+    compose(sides, [
+      'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
+      '-t', String(AT.end), '-c:v', 'h264_videotoolbox', '-b:v', '10M', '-movflags', '+faststart', '-an',
+      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+      draft,
+    ]);
     const seconds = verifyVideo(draft);
-    // A frame of the finished video, so the preview cannot disagree with it.
-    ffmpeg(['-ss', String(AT.end - 1), '-i', draft, '-frames:v', '1', '-update', '1', preview]);
+    // The same composition as the video, taken before H.264 so that it stays sharp.
+    compose(sides, [`trim=start=${AT.end - 1},format=rgb24`, '-frames:v', '1', '-update', '1', preview]);
     renameSync(draft, join(artifacts, 'demo-split.mp4'));
     renameSync(preview, join(artifacts, 'demo-preview.png'));
 
     // Only now that the MP4 is verified: remove this run's own scratch files. A failed run keeps them.
-    for (const path of [...videos.map(({ path }) => path), ...huds]) unlinkSync(path);
+    for (const name of readdirSync(scratch)) unlinkSync(join(scratch, name));
     rmdirSync(scratch);
-    console.log(`artifacts/demo-split.mp4 (${seconds.toFixed(1)}s) and artifacts/demo-preview.png`);
+    const outcome = sides.map(({ outcomeAt }) => `${outcomeAt.toFixed(2)}s`).join(' / ');
+    console.log(`artifacts/demo-split.mp4 (${seconds.toFixed(1)}s, outcome at ${outcome}) and artifacts/demo-preview.png`);
   } finally {
     await Promise.all(browsers.map((browser) => browser.close()));
     await Promise.all(panes.map(({ honeypot }) => honeypot.close()));

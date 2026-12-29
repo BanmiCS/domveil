@@ -1,6 +1,6 @@
 // Baseline: with no protection, headless Chromium must read or leak every trap and load every fixture cleanly.
 import { expect, test, type Page } from '@playwright/test';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@veil-mcp/honeypot';
+import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
 import { collectErrors, rawView, registeredTools } from './support.js';
 
 let honeypot: Honeypot;

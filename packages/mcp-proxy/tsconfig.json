@@ -3,9 +3,9 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": "../..",
-    "customConditions": ["veil-source"],
+    "customConditions": ["domveil-source"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }

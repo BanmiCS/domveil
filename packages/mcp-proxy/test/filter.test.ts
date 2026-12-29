@@ -130,6 +130,11 @@ describe('results', () => {
     ]);
   });
 
+  it('survives malformed tools and still sanitizes content next to them', () => {
+    reply(1, { tools: [null, 7, 'x', { description: 'nameless' }, { name: 'browser_click' }], ...text(HOSTILE) });
+    expect(client[0]?.result).toEqual({ tools: [{ name: 'browser_click' }], ...text(REDACTED) });
+  });
+
   it('drops upstream output it cannot parse', () => {
     filter.fromServer(HOSTILE);
     expect(client).toEqual([]);
@@ -137,7 +142,7 @@ describe('results', () => {
   });
 
   it('scrubs a snapshot file written by the call, and leaves any other file alone', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'veil-filter-'));
+    const directory = mkdtempSync(join(tmpdir(), 'domveil-filter-'));
     const fresh = join(directory, 'page.yml');
     const old = join(directory, 'notes.yml');
     writeFileSync(old, HOSTILE);

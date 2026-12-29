@@ -140,7 +140,9 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
       // Any site can set a session cookie, so being tainted does not entitle an origin to another origin's data.
       const fromElsewhere = (source: string): boolean => isTainted(source) && originOf(source) !== destination;
       const sources = initiator === undefined ? redirectChain : [initiator, ...redirectChain];
-      if (tainted.has(destination) && !sources.some(fromElsewhere)) return { action: 'allow' };
+      // A request of unknown origin may come from any tainted page, so it only passes when there is no other one.
+      const sameSite = sources.length > 0 ? !sources.some(fromElsewhere) : tainted.size === 1;
+      if (tainted.has(destination) && sameSite) return { action: 'allow' };
 
       if (redirectChain.some(fromElsewhere)) return block('redirect-exfil');
       // Judged by destination: an untrusted page posting to itself can carry data the agent read elsewhere.

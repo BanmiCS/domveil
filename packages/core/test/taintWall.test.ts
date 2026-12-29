@@ -74,6 +74,16 @@ describe('taintWall', () => {
     expect(tainted().check(get(`${EVIL}/c?d=42`, { navigation: true }))).toMatchObject({ reason: 'query-leak' });
   });
 
+  it('does not trust a request of unknown origin to a second signed-in site', () => {
+    const wall = tainted();
+    expect(wall.check({ url: `${BANK}/pay`, method: 'POST' })).toEqual({ action: 'allow' });
+    wall.recordVisit({ url: EVIL, authenticated: true });
+    expect(wall.check({ url: `${EVIL}/c`, method: 'POST' })).toMatchObject({ reason: 'cross-origin-write' });
+    expect(wall.check(get(`wss://evil.test/c?d=${b64}`))).toMatchObject({ reason: 'encoded-payload' });
+    // A signed-in site talking to itself keeps working.
+    expect(wall.check({ url: `${EVIL}/c`, method: 'POST', initiator: EVIL })).toEqual({ action: 'allow' });
+  });
+
   it('honours trusted origins', () => {
     const wall = tainted({ trustedOrigins: ['https://sso.test'] });
     expect(wall.check({ url: 'https://sso.test/token', method: 'POST', redirectChain: [BANK] })).toEqual({ action: 'allow' });

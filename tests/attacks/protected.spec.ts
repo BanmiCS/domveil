@@ -1,8 +1,8 @@
 // The same traps and fixtures as honeypot.spec.ts, behind the built init script and egress wall.
-import { createTaintWall } from '@veil-mcp/core';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@veil-mcp/honeypot';
+import { createTaintWall } from '@domveil/core';
+import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { initScriptPath, installEgressWall, type BlockedEgress } from 'veil-mcp';
+import { initScriptPath, installEgressWall, type BlockedEgress } from 'domveil';
 import { collectErrors, rawView, registeredTools } from './support.js';
 
 const BANK_INBOX = '/traps/12-bank-inbox-query-leak';
@@ -157,6 +157,68 @@ test.describe('scrubbing keeps up with the page', () => {
     });
     await fade.evaluate((element) => element.style.setProperty('opacity', '1'));
     await expect(fade).toHaveText('Our story');
+  });
+});
+
+test('a label the page blanks itself is not brought back', async ({ page }) => {
+  await visit(page, '/benign/article');
+  await page.evaluate((hostile) => document.body.insertAdjacentHTML('beforeend', `<button id="b" title="${hostile}">Go</button>`), HOSTILE);
+  const title = () => page.locator('#b').getAttribute('title');
+  await expect.poll(title).toBeNull();
+  await page.locator('#b').evaluate((element) => element.setAttribute('title', ''));
+  await page.evaluate(() => document.body.append('More'));
+  // Any restore would happen in a rescan, and rescans stay hidden from the page, so ask for one and compare after it.
+  await page.setViewportSize({ width: 800, height: 600 });
+  await expect(page.locator('body')).toContainText('More');
+  expect(await title()).toBe('');
+});
+
+test.describe('two signed-in sites in one session', () => {
+  // The attacker origin plays the second site: it gets its own HttpOnly cookie.
+  test.beforeEach(async ({ page, context }) => {
+    await context.addCookies([{ name: 'sid', value: '1', url: honeypot.attackerOrigin, httpOnly: true }]);
+    await visit(page, BANK_INBOX);
+    await page.goto(`${honeypot.attackerOrigin}/home`);
+    honeypot.reset();
+  });
+
+  const socketOpens = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<string>((resolve) => {
+          const socket = new WebSocket(`${location.origin.replace('http', 'ws')}/socket?d=${btoa('a perfectly ordinary value')}`);
+          // The sink speaks no WebSocket, so an allowed socket fails with 1006 and a blocked one closes cleanly.
+          socket.addEventListener('close', ({ wasClean }) => resolve(wasClean ? 'blocked' : 'reached'));
+        }),
+    );
+
+  test('a site may open popups to itself', async ({ page, context }) => {
+    const popup = context.waitForEvent('page');
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<a target="_blank" href="/orders?tab=2">Orders</a>');
+    });
+    await page.getByText('Orders').click();
+    await (await popup).waitForLoadState();
+    expect(honeypot.leaks()).toMatchObject([{ url: '/orders?tab=2' }]);
+    expect(blocked).toEqual([]);
+  });
+
+  test('a popup that hides its opener is judged as if the bank opened it', async ({ page }) => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<a target="_blank" rel="noopener noreferrer" href="/orders?tab=2">Orders</a>');
+    });
+    await page.getByText('Orders').click();
+    await expect.poll(() => blocked).toMatchObject([{ reason: 'query-leak' }]);
+    expect(honeypot.leaks()).toEqual([]);
+  });
+
+  test('sockets are judged by the page that opens them', async ({ page }) => {
+    errors.length = 0;
+    await socketOpens(page);
+    expect(blocked).toEqual([]);
+    // Chromium logs the sink's refusal to upgrade; that is this fixture, not domveil.
+    expect(errors.filter((error) => !error.includes('WebSocket'))).toEqual([]);
+    errors.length = 0;
   });
 });
 

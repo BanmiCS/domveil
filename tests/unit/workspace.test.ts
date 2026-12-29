@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import playwrightConfig from '../../playwright.config.js';
@@ -35,13 +35,26 @@ describe('workspace', () => {
   // Reads the resolved config, so a package-level override that loosens the base is caught.
   it.each([
     'tsconfig.json',
-    ...['core', 'extension', 'honeypot', 'mcp-proxy'].flatMap((name) => [
-      `packages/${name}/tsconfig.json`,
-      `packages/${name}/tsconfig.build.json`,
-    ]),
+    ...['core', 'extension', 'honeypot', 'mcp-proxy'].map((name) => `packages/${name}/tsconfig.json`),
+    // The CLI is bundled, so it has no separate build config.
+    ...['core', 'extension', 'honeypot'].map((name) => `packages/${name}/tsconfig.build.json`),
   ])('%s is effectively strict', (project) => {
     const options = effectiveOptions(project);
     for (const flag of STRICT_FLAGS) expect(options[flag], flag).toBe(true);
+  });
+
+  it('publishes only the CLI, under MIT, without naming a private package', () => {
+    const read = (path: string): string => readFileSync(`${root}${path}`, 'utf8');
+    const manifests = ['core', 'extension', 'honeypot', 'mcp-proxy'].map(
+      (name) => JSON.parse(read(`packages/${name}/package.json`)) as { name: string; private: boolean; version: string; license: string },
+    );
+    expect(manifests.filter((manifest) => !manifest.private).map(({ name }) => name)).toEqual(['domveil']);
+    const extension = JSON.parse(read('packages/extension/static/manifest.json')) as { version: string };
+    expect(new Set([...manifests, extension].map(({ version }) => version)).size, 'one version everywhere').toBe(1);
+    expect(new Set(manifests.map(({ license }) => license))).toEqual(new Set(['MIT']));
+    // npm publishes package.json as it is, development dependencies included.
+    expect(read('packages/mcp-proxy/package.json')).not.toMatch(/workspace:|@domveil\//);
+    expect(read('packages/mcp-proxy/LICENSE')).toBe(read('LICENSE'));
   });
 
   it('runs browser tests in headless Chromium only, without retries', () => {

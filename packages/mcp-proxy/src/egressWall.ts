@@ -1,5 +1,5 @@
-import type { EgressBlock, EgressRequest, TaintWall } from '@veil-mcp/core';
-import type { Browser, BrowserContext, CDPSession, Frame, Page, Request } from 'playwright-core';
+import type { EgressBlock, EgressRequest, TaintWall } from '@domveil/core';
+import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, WebSocketRoute } from 'playwright-core';
 
 /** Omits the URL, which may contain the secret that was stopped. */
 export interface BlockedEgress extends EgressBlock {
@@ -22,6 +22,15 @@ function frameOf(request: Request): Frame | undefined {
     if (request.isNavigationRequest()) return undefined;
     throw error;
   }
+}
+
+/** The document or worker that caused a request, or undefined when Playwright cannot tell. */
+function initiatorOf(request: Request): string | undefined {
+  const worker = request.serviceWorker();
+  if (worker) return worker.url();
+  const frame = frameOf(request);
+  // A popup has no document yet. Its Referer names the opener, and pages can suppress that but not forge it.
+  return (frame && documentUrl(frame)) || request.headers()['referer'];
 }
 
 type OnBlock = (blocked: BlockedEgress) => void;
@@ -69,6 +78,22 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
     wall.recordVisit({ url, authenticated });
   }
 
+  async function guardSocket(socket: WebSocketRoute, page?: Page): Promise<void> {
+    await visits;
+    const url = socket.url();
+    const initiator = page && /^https?:/.test(page.url()) ? { initiator: page.url() } : {};
+    if (!allows({ url, method: 'GET', ...initiator })) {
+      await socket.close();
+      return;
+    }
+    const server = socket.connectToServer();
+    // Judged per message: the session may become tainted while the socket is open.
+    socket.onMessage((message) => {
+      if (allows({ url, method: 'POST', ...initiator })) server.send(message);
+      else void socket.close();
+    });
+  }
+
   let visits: Promise<void> = Promise.resolve();
   const watch = (page: Page): void => {
     const visit = (): void => {
@@ -76,6 +101,8 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
       visits = visits.then(() => observe(url)).catch(ignoreAfterClose);
     };
     visit();
+    // Takes precedence over the context-wide handler, and knows which page opened the socket.
+    void page.routeWebSocket(/.*/, (socket) => guardSocket(socket, page)).catch(ignoreAfterClose);
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) visit();
     });
@@ -86,13 +113,12 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
   // --- Requests. Context-level, because page.route() misses a popup's first request ---
 
   await context.route('**/*', async (route, request) => {
-    const worker = request.serviceWorker();
-    const frame = worker ? undefined : frameOf(request);
+    const frame = request.serviceWorker() ? undefined : frameOf(request);
     await visits;
     // Navigation events can trail the new page's own requests, so its document is checked here as well.
     if (frame) await observe(frame.page().url(), 'authorization' in request.headers()).catch(ignoreAfterClose);
 
-    const initiator = worker?.url() ?? (frame && documentUrl(frame));
+    const initiator = initiatorOf(request);
     const allowed = allows({
       url: request.url(),
       method: request.method(),
@@ -103,19 +129,8 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
     await (allowed ? route.fallback() : route.abort('aborted'));
   });
 
-  await context.routeWebSocket(/.*/, async (socket) => {
-    await visits;
-    if (!allows({ url: socket.url(), method: 'GET' })) {
-      await socket.close();
-      return;
-    }
-    const server = socket.connectToServer();
-    // Judged per message: the session may become tainted while the socket is open.
-    socket.onMessage((message) => {
-      if (allows({ url: socket.url(), method: 'POST' })) server.send(message);
-      else void socket.close();
-    });
-  });
+  // Workers, and popups that connect before their page is watched. No page is known, so these are judged strictly.
+  await context.routeWebSocket(/.*/, (socket) => guardSocket(socket));
 }
 
 /** Judges redirect hops in every context of the browser. Playwright never routes these, so they are paused over CDP. */

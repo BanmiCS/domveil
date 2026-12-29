@@ -1,19 +1,26 @@
 {
-  "name": "veil-mcp",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Drop-in stdio firewall around @playwright/mcp.",
+  "name": "domveil",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Deterministic firewall for AI browser agents: strips hidden prompt injections and blocks data exfiltration around @playwright/mcp.",
+  "keywords": [
+    "mcp",
+    "playwright",
+    "ai-agents",
+    "prompt-injection",
+    "security"
+  ],
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
   },
   "bin": {
-    "veil-mcp": "./dist/cli.js"
+    "domveil": "./dist/cli.js"
   },
   "exports": {
     ".": {
-      "veil-source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
+      "domveil-source": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },
@@ -21,11 +28,9 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build",
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json"
-  },
-  "dependencies": {
-    "@veil-mcp/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "20.19.43",

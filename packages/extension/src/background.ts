@@ -1,5 +1,5 @@
 // Service worker: per-tab threat counts, toolbar badge and origin taint.
-import { createTaintWall } from '@veil-mcp/core';
+import { createTaintWall } from '@domveil/core';
 import { TAINTED_KEY, tabKey, type FrameReport, type TabState } from './index.js';
 
 async function readTainted(): Promise<string[]> {
@@ -46,7 +46,7 @@ const enqueue = (task: () => Promise<void>): void => {
 
 chrome.runtime.onMessage.addListener((message: FrameReport, sender) => {
   const { tab, frameId, documentId, url } = sender;
-  if (message.type !== 'veil:report' || tab?.id === undefined || frameId === undefined) return;
+  if (message?.type !== 'domveil:report' || tab?.id === undefined || frameId === undefined) return;
   const tabId = tab.id;
   enqueue(() => record(message, tabId, frameId, documentId ?? '', url ?? ''));
 });

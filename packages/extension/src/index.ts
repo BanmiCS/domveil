@@ -2,7 +2,7 @@
 
 /** What one frame currently has stripped. */
 export interface FrameReport {
-  readonly type: 'veil:report';
+  readonly type: 'domveil:report';
   /** Threats by `FindingReason`; empty when clean or switched off. */
   readonly counts: Readonly<Record<string, number>>;
   /** Duration of the last scan. */

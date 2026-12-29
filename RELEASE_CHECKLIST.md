@@ -2,13 +2,13 @@
 
 Nothing here is automated. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
 
-State on 2026-12-29: no git remote, no `LICENSE`, every package `private: true`, versions `0.0.0` (extension manifest `0.1.0`).
+State on 2026-12-30: `domveil` 0.1.0 is packed and tested locally, MIT licensed, with nothing published and no git remote. The other packages stay `private: true`.
 
 ## 0. Decide first
 
-- [ ] **New npm name.** `veil-mcp` is taken by an unrelated project (v0.7.1). Check a candidate with `npm view <name>`; an E404 means no package is published there, though npm can still reject look-alike names.
-- [ ] Confirm the product name "Veil" is usable for the store and launch.
-- [ ] Choose a license and add `LICENSE`, plus a `license` field in each published `package.json`.
+- [ ] **npm name.** `domveil` returned E404 on 2026-12-30, so nothing is published there. Run `npm view domveil` again right before publishing; npm can still reject look-alike names, and nobody has reserved it for you.
+- [ ] Confirm the name "Domveil" is usable for the store and launch.
+- [ ] Confirm the name in `LICENSE` (copied to `packages/mcp-proxy/LICENSE`, and a test keeps them equal).
 
 ## 1. Pre-flight (every release)
 
@@ -17,35 +17,27 @@ State on 2026-12-29: no git remote, no `LICENSE`, every package `private: true`,
 - [ ] `pnpm -r typecheck && pnpm typecheck`
 - [ ] `pnpm test`
 - [ ] `gitleaks detect --source . --redact` (full history)
-- [ ] Re-measure the README benchmark table and update its date.
+- [ ] `pnpm bench`, then update the README benchmark tables and their date.
 - [ ] **GATE:** create the public GitHub repo, review what the history exposes (author email, `docs/plans/`, `scripts/autopilot.sh`, `CLAUDE.md`, `TASKS.md`), then push.
 - [ ] CI is green on GitHub. It has never run there.
 
 ## 2. npm
 
-Blockers to fix in a normal commit:
+`packages/mcp-proxy` is the package. `@domveil/core` is compiled into it, so there is one thing to publish and no npm scope to own.
 
-- [ ] Rename the CLI package and its `bin`.
-- [ ] `@veil-mcp/core` is a private workspace dependency. Either publish it (needs the `@veil-mcp` npm scope) or bundle it into the CLI package.
-- [ ] Remove `private: true` from what you publish, and set a real version.
-- [ ] Add `repository`, `license` and a package-level `README.md`.
+- [ ] Add `repository`, `homepage` and `bugs` to `packages/mcp-proxy/package.json` once the GitHub URL exists.
 - [ ] Decide whether to pin the default `@playwright/mcp` version instead of `@latest`.
-
-Then:
-
-- [ ] `pnpm build`, then `pnpm --filter <name> pack`. Use pnpm, not `npm`: it rewrites `workspace:*`.
-- [ ] Inspect the tarball file list (`tar -tzf <file>.tgz`).
-- [ ] Install the tarball in an empty directory and run `--help` and one real MCP session. If core is published separately, pack and install both.
+- [ ] In `packages/mcp-proxy`: `npm pack --dry-run`. It rebuilds first. Expect only `dist/`, `LICENSE`, `README.md` and `package.json`.
+- [ ] `npm pack`, install the `.tgz` in an empty directory, and run `npx domveil --version` and one real MCP session.
 - [ ] npm account has 2FA.
-- [ ] **GATE:** `pnpm --filter <name> publish --access public` (core first, if published). A published version number can never be reused.
-- [ ] Verify from a clean directory with `npx -y <name> --help`.
-- [ ] Update the README install line and remove the "Not on npm" warning.
+- [ ] **GATE:** `npm publish` in `packages/mcp-proxy`. A published version number can never be reused.
+- [ ] Verify from a clean directory with `npx -y domveil --help`.
+- [ ] Remove the "not on npm yet" note from `README.md`.
 
 ## 3. Chrome Web Store
 
 - [ ] Developer account registered (one-time fee: your purchase decision), 2-Step Verification on.
-- [ ] Add 16, 48 and 128 px icons to `static/` and `manifest.json`. There are none today.
-- [ ] Set the manifest `version`, then `pnpm build` → `dist/veil-extension.zip`.
+- [ ] Set the manifest `version`, then `pnpm build` → `dist/domveil-extension.zip`.
 - [ ] Load `packages/extension/dist/unpacked` in your own Chrome and test on real sites, including logged-in ones.
 - [ ] Screenshots at 1280×800 and a 440×280 promo tile.
 - [ ] Privacy tab: single purpose, and a justification for `storage`, `cookies` and `http/https` host access. Broad host access usually means a slower review.
@@ -58,7 +50,7 @@ Then:
 Only after the repo is public and the install line works for a stranger.
 
 - [ ] Someone else follows the README on a clean machine.
-- [ ] Every claim is backed: no latency figure (none measured), no "stops all prompt injection", no claim of protecting Claude in Chrome, Comet or other agents that do not go through the proxy.
+- [ ] Every claim is backed: latency quoted as `packages/core` time on small pages, not as page overhead, no "stops all prompt injection", no claim of protecting Claude in Chrome, Comet or other agents that do not go through the proxy.
 - [ ] **Show HN:** write the title (`Show HN: ...`) and first comment yourself; HN does not want generated text. Cover: the problem, how it works, the 20-trap suite and that you wrote both sides of it, the limitations, and what feedback you want.
 - [ ] **X:** attach `artifacts/demo-split.mp4`. Watch it once more for anything private. Draft to edit:
 
@@ -69,7 +61,7 @@ Only after the repo is public and the install line works for a stranger.
 
 ## If something goes wrong
 
-- [ ] npm: `npm deprecate <name>@<version> "<reason>"` and release a fix. Do not rely on unpublish.
+- [ ] npm: `npm deprecate domveil@<version> "<reason>"` and release a fix. Do not rely on unpublish.
 - [ ] Store: unpublish the item from the dashboard, then submit a fixed version with a higher number.
 - [ ] Leaked secret: revoke it first; rewriting history is not enough.
 - [ ] Reported bypass: add it as a new trap, never weaken an existing one. Consider adding `SECURITY.md` with a private contact before launch.

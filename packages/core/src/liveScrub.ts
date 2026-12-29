@@ -46,10 +46,15 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
   let readyAt = 0;
   let timer: number | undefined;
 
-  /** The page cleared or rewrote this text itself, so the original must not come back. */
+  /** The page cleared or rewrote this text or attribute itself, so the original must not come back. */
   function forget(records: readonly MutationRecord[]): void {
-    const rewritten = new Set(records.filter(({ type }) => type === 'characterData').map(({ target }) => target));
-    if (rewritten.size > 0) edits = edits.filter(({ node }) => !rewritten.has(node));
+    const rewritten = new Map<Node, Set<string | undefined>>();
+    for (const { type, target, attributeName } of records) {
+      if (type === 'childList') continue;
+      const parts = rewritten.get(target) ?? new Set();
+      rewritten.set(target, parts.add(attributeName ?? undefined));
+    }
+    if (rewritten.size > 0) edits = edits.filter(({ node, attribute }) => !rewritten.get(node)?.has(attribute));
   }
 
   const observer = new MutationObserver((records) => {

@@ -1,5 +1,5 @@
 // Runs in every frame: strips what a human cannot see and boxes where it was.
-import { createLiveScrubber, looksLikeInjection, type Finding } from '@veil-mcp/core';
+import { createLiveScrubber, looksLikeInjection, type Finding } from '@domveil/core';
 import { offKey, type FrameReport } from './index.js';
 import { createOverlay } from './overlay.js';
 
@@ -7,6 +7,8 @@ import { createOverlay } from './overlay.js';
 const site = location.ancestorOrigins[location.ancestorOrigins.length - 1] ?? location.origin;
 const overlay = createOverlay();
 let reported = '';
+/** False until a scan has covered the parsed page; the empty report sent before that says nothing about it. */
+let scanned = false;
 let milliseconds = 0;
 let enabled = false;
 
@@ -18,7 +20,7 @@ function report(counts: Record<string, number>): void {
   // The runtime id disappears when the extension is reloaded or removed; there is nobody left to tell.
   if (next === reported || !chrome.runtime?.id) return;
   reported = next;
-  const message: FrameReport = { type: 'veil:report', counts, milliseconds };
+  const message: FrameReport = { type: 'domveil:report', counts, milliseconds };
   void chrome.runtime.sendMessage(message);
 }
 
@@ -39,6 +41,10 @@ const scrubber = createLiveScrubber({
     const counts: Record<string, number> = {};
     for (const { reason } of threats) counts[reason] = (counts[reason] ?? 0) + 1;
     milliseconds = duration;
+    if (!scanned && document.readyState !== 'loading') {
+      scanned = true;
+      reported = '';
+    }
     overlay.draw(threats);
     report(counts);
   },

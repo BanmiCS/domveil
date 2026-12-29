@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { webmcpGuard, type ToolSchema, type ToolVerdict } from '@veil-mcp/core';
+import { webmcpGuard, type ToolSchema, type ToolVerdict } from '@domveil/core';
 import type { Audit } from './audit.js';
 import { sanitizeText } from './sanitize.js';
 
@@ -48,6 +48,8 @@ function parse(line: string): Json | null {
   }
 }
 
+const isTool = (value: unknown): value is PageTool => isObject(value) && typeof value['name'] === 'string';
+
 function vet(tool: PageTool): ToolVerdict {
   // Annotations hold the page's own tool name, so they are scanned along with the schema.
   const { name, description, inputSchema, annotations } = tool;
@@ -62,7 +64,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
 
   function deny(id: unknown, tool: string, reason: string, message: string): void {
     audit('call-blocked', { tool, reason });
-    const text = `### Error\nveil-mcp blocked "${tool}": ${message}`;
+    const text = `### Error\ndomveil blocked "${tool}": ${message}`;
     toClient(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } }));
   }
 
@@ -73,7 +75,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
 
   /** The page may have changed the tool since the client listed it, so its current schema is judged. */
   function vetThenForward(message: Json, tool: string, matches: (candidate: PageTool) => boolean): void {
-    const id = `veil-${randomUUID()}`;
+    const id = `domveil-${randomUUID()}`;
     ownRequests.set(id, (tools) => {
       const candidates = tools.filter((candidate) => candidate.name.startsWith(PAGE_TOOL_PREFIX) && matches(candidate));
       if (candidates.length === 0) deny(message['id'], tool, 'unknown-tool', 'the page does not register this tool.');
@@ -140,7 +142,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
       if (!message) {
         // Also covers batches, which upstream does not support and which could smuggle a blocked call.
         audit('invalid-client-message');
-        toClient(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'veil-mcp: expected one JSON-RPC object per line' } }));
+        toClient(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'domveil: expected one JSON-RPC object per line' } }));
         return;
       }
       const params = isObject(message['params']) ? message['params'] : {};
@@ -171,7 +173,8 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
         toClient(JSON.stringify(message));
         return;
       }
-      const tools = isObject(result) && Array.isArray(result['tools']) ? (result['tools'] as PageTool[]) : undefined;
+      // Entries that are not tools cannot be vetted, so they are dropped.
+      const tools = isObject(result) && Array.isArray(result['tools']) ? result['tools'].filter(isTool) : undefined;
       const own = ownRequests.get(id);
       if (own) {
         ownRequests.delete(id);
@@ -183,8 +186,10 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
       calls.delete(id);
       // Judged by shape rather than by request, so no response escapes inspection.
       const safe = { ...message };
-      if (tools) safe['result'] = { ...(result as Json), tools: filterTools(tools) };
-      else if (isObject(result) && ('content' in result || 'structuredContent' in result)) safe['result'] = sanitizeResult(result, call);
+      if (isObject(result)) {
+        const vetted = tools ? { ...result, tools: filterTools(tools) } : result;
+        safe['result'] = 'content' in result || 'structuredContent' in result ? sanitizeResult(vetted, call) : vetted;
+      }
       if (isObject(error) && typeof error['message'] === 'string') {
         safe['error'] = { ...error, message: sanitizeText(error['message']).text };
       }

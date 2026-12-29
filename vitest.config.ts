@@ -2,7 +2,7 @@ import { defaultClientConditions, defaultServerConditions } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 // Resolve workspace packages to TypeScript source so unit tests never run against a stale dist/.
-const SOURCE_CONDITION = 'veil-source';
+const SOURCE_CONDITION = 'domveil-source';
 
 export default defineConfig({
   resolve: { conditions: [SOURCE_CONDITION, ...defaultClientConditions] },

@@ -1,7 +1,8 @@
 {
-  "name": "veil-mcp-monorepo",
-  "version": "0.0.0",
+  "name": "domveil-monorepo",
+  "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.31.0",
   "engines": {
@@ -13,7 +14,9 @@
     "test": "pnpm test:unit && pnpm test:attacks",
     "test:unit": "vitest run",
     "test:attacks": "pnpm build && playwright test",
-    "demo": "pnpm build && node scripts/record-demo.ts"
+    "demo": "pnpm build && node scripts/record-demo.ts",
+    "bench": "pnpm build && node scripts/bench.ts",
+    "icons": "node scripts/make-icons.ts"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
@@ -21,10 +24,10 @@
     "@playwright/test": "1.65.2",
     "@types/chrome": "0.3.10",
     "@types/node": "20.19.43",
-    "@veil-mcp/core": "workspace:*",
-    "@veil-mcp/honeypot": "workspace:*",
+    "@domveil/core": "workspace:*",
+    "@domveil/honeypot": "workspace:*",
     "typescript": "7.1.2",
-    "veil-mcp": "workspace:*",
+    "domveil": "workspace:*",
     "vite": "8.4.6",
     "vitest": "4.1.12"
   }
