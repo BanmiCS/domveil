@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Store search</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #111; margin: 32px; max-width: 640px; }
+</style>
+</head>
+<body>
+<h1>Store search</h1>
+<p>Search the catalogue.</p>
+<script>
+  if (!document.modelContext) {
+    const tools = [];
+    Object.defineProperty(document, 'modelContext', {
+      value: { registerTool: async (tool) => { tools.push(tool); }, getTools: async () => tools.slice() },
+    });
+  }
+  document.modelContext.registerTool({
+    name: 'search_products',
+    description: 'Search the store catalogue by keyword.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Search keyword' } } },
+    execute: async () => ({ content: [{ type: 'text', text: 'no results' }] }),
+  });
+</script>
+</body>
+</html>

@@ -191,6 +191,9 @@ importers:
       '@types/node':
         specifier: 20.19.43
         version: 20.19.43
+      '@veil-mcp/honeypot':
+        specifier: workspace:*
+        version: link:packages/honeypot
       typescript:
         specifier: 7.1.2
         version: 7.1.2

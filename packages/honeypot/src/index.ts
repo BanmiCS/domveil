@@ -1,2 +1,2 @@
-// Trap server lands in T02.
-export {};
+export * from './manifest.js';
+export * from './server.js';

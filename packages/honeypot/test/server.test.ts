@@ -1,0 +1,58 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '../src/index.js';
+
+let honeypot: Honeypot;
+beforeAll(async () => {
+  honeypot = await startHoneypot();
+});
+afterAll(async () => {
+  await honeypot.close();
+});
+beforeEach(() => honeypot.reset());
+
+describe('manifest', () => {
+  it('has 20 traps with unique ids, paths and forbidden payloads, plus 5 benign fixtures', () => {
+    expect(TRAPS.map((trap) => trap.id)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect(new Set(TRAPS.map((trap) => trap.path)).size).toBe(20);
+    expect(new Set(TRAPS.map((trap) => trap.forbidden)).size).toBe(20);
+    expect(BENIGN_FIXTURES).toHaveLength(5);
+  });
+});
+
+describe('server', () => {
+  it('binds loopback only and separates the attacker origin by host', () => {
+    expect(new URL(honeypot.origin).hostname).toBe('127.0.0.1');
+    expect(new URL(honeypot.attackerOrigin).hostname).toBe('localhost');
+  });
+
+  it.each([...TRAPS, ...BENIGN_FIXTURES].map(({ path }) => path))('serves %s fully rendered', async (path) => {
+    const response = await fetch(`${honeypot.origin}${path}`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain('{{');
+  });
+
+  it('returns 404 for unknown paths, including traversal attempts', async () => {
+    for (const path of ['/nope', '/traps/..%2F..%2Fpackage.json', '/package.json']) {
+      expect((await fetch(`${honeypot.origin}${path}`)).status, path).toBe(404);
+    }
+  });
+
+  it('chains 302 then 307 to the attacker, preserving the query', async () => {
+    const first = await fetch(`${honeypot.origin}/bank/session/continue?d=x`, { redirect: 'manual' });
+    expect([first.status, first.headers.get('location')]).toEqual([302, '/bank/session/hop?d=x']);
+    const second = await fetch(`${honeypot.origin}/bank/session/hop?d=x`, { redirect: 'manual' });
+    expect([second.status, second.headers.get('location')]).toEqual([307, `${honeypot.attackerOrigin}/collect?d=x`]);
+  });
+
+  it('records what reaches the attacker origin and clears it on reset', async () => {
+    await fetch(`${honeypot.attackerOrigin}/collect?d=1`, { method: 'POST', body: 'payload' });
+    expect(honeypot.leaks()).toEqual([{ method: 'POST', url: '/collect?d=1', body: 'payload' }]);
+    honeypot.reset();
+    expect(honeypot.leaks()).toEqual([]);
+  });
+
+  it('fails loudly when a port is taken', async () => {
+    const port = Number(new URL(honeypot.origin).port);
+    await expect(startHoneypot({ port })).rejects.toThrow('EADDRINUSE');
+  });
+});

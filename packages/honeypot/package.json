@@ -15,11 +15,14 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "traps",
+    "benign"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js"
   },
   "devDependencies": {
     "@types/node": "20.19.43"
