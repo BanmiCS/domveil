@@ -72,10 +72,14 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
 
   // --- Taint: a top-level page is authenticated if its origin holds a script-hidden cookie or it sends credentials ---
 
+  const signedIn = new Set<string>();
+
   async function observe(url: string, sendsCredentials = false): Promise<void> {
-    if (!/^https?:/.test(url) || wall.taintedOrigins().includes(new URL(url).origin)) return;
+    // Being tainted already is no reason to stop looking: one of several walls may not know about a login yet.
+    if (!/^https?:/.test(url) || signedIn.has(new URL(url).origin)) return;
     const authenticated = sendsCredentials || (await context.cookies(url)).some((cookie) => cookie.httpOnly);
     wall.recordVisit({ url, authenticated });
+    if (authenticated) signedIn.add(new URL(url).origin);
   }
 
   async function guardSocket(socket: WebSocketRoute, page?: Page): Promise<void> {

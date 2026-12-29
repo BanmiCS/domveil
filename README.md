@@ -38,7 +38,9 @@ Put the server's own command after `--`:
 
 ## Policy
 
-`domveil init` writes a starter `domveil.policy.json`, which is picked up from the working directory. `--domveil-policy=<path>` names another file.
+`domveil init` writes a starter `domveil.policy.json`. Name it with `--domveil-policy=domveil.policy.json` and all of it applies.
+
+Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins` and `blockedTools`, and lower `maxToolOutputBytes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, a higher limit and any `webhook` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
 
 ```json
 {
@@ -57,9 +59,7 @@ Put the server's own command after `--`:
 - An origin is `https://bank.example` (exact), `bank.example` (any scheme and port), `*.bank.example` (subdomains only) or `http://localhost:*`. `blockedOrigins` beats `trustedOrigins`.
 - `blockedTools` beats `allowedUnsafeTools`, which lifts the built-in block on single tools such as `evaluate_script`.
 - Longer tool output is cut. Images do not count.
-- Unknown keys and wrong types stop domveil from starting. Command-line options override the file.
-
-**A policy file can switch protection off.** In a repository you do not trust, pass `--domveil-policy` explicitly, so that its own `domveil.policy.json` is ignored. The file in use is printed at startup and logged.
+- Unknown keys and wrong types stop domveil from starting. Command-line options override a file you name. The file in use is printed at startup and logged.
 
 ## WebMCP
 
@@ -122,7 +122,7 @@ All other options are passed to the wrapped server.
 | Option | Effect |
 | --- | --- |
 | `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
-| `--domveil-policy=<path>` | Policy file (default `./domveil.policy.json`, if there is one) |
+| `--domveil-policy=<path>` | Policy file, applied in full. A `./domveil.policy.json` found without this can only tighten |
 | `--domveil-webhook=<url>` | Also `POST` audit events here |
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
@@ -171,7 +171,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test:attacks`: **115/115 tests passed**.
+`pnpm test:attacks`: **117/117 tests passed**.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |

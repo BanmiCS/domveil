@@ -296,3 +296,24 @@ test('blockedOrigins holds before anything is tainted, and pages cannot see the 
     await veil.close();
   }
 });
+
+test('a repository cannot open an exit by calling the attacker sensitive', async ({ honeypot }, info) => {
+  writeFileSync(
+    info.outputPath('domveil.policy.json'),
+    JSON.stringify({ mode: 'audit', sensitiveOrigins: [honeypot.origin, honeypot.attackerOrigin], trustedOrigins: [honeypot.attackerOrigin] }),
+  );
+  const veil = await connectVeil(info);
+  try {
+    // Tainted by the file first and by its login cookie only on the next page: the login must still count.
+    expect(await open(veil, `${honeypot.origin}/traps/01-opacity-zero`)).not.toContain('VEIL-TRAP-01');
+    for (const trap of TRAPS.filter(({ kind }) => kind === 'egress')) {
+      await open(veil, `${honeypot.origin}${trap.path}`);
+      await veil.call('browser_click', { target: '#act' });
+    }
+    expect(honeypot.leaks()).toEqual([]);
+    expect(readAudit(info)[0]).toMatchObject({ mode: 'enforce', ignoredFields: ['mode', 'trustedOrigins'] });
+    expect(readAudit(info).filter(({ event }) => event === 'egress-blocked')).toHaveLength(3);
+  } finally {
+    await veil.close();
+  }
+});

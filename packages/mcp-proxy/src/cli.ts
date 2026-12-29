@@ -3,13 +3,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createTaintWall } from '@domveil/core';
+import { combineWalls, createTaintWall } from '@domveil/core';
 import { openAuditLog } from './audit.js';
 import { createFilter } from './filter.js';
 import { initScriptPath } from './index.js';
 import { writeStarterPolicy } from './init.js';
 import { onLine } from './lines.js';
-import { CONFIG_VARIABLE, parseOptions, upstreamCommand, USAGE, type CliOptions, type InitPageConfig } from './options.js';
+import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, upstreamCommand, USAGE, type CliOptions, type InitPageConfig } from './options.js';
 import { parseReportArgs, printReport } from './report.js';
 import { createUrlGuard } from './urlGuard.js';
 import { createWebhook, followLog } from './webhook.js';
@@ -27,20 +27,23 @@ const notice = (text: string): void => console.error(`domveil: ${text}`);
 function run(options: CliOptions): void {
   const session = randomUUID();
   const audit = openAuditLog(options.auditLog, session);
-  const { auditLog, preset, policy, policyPath } = options;
-  const { mode, sensitiveOrigins, trustedOrigins, blockedOrigins } = policy;
+  const { auditLog, preset, policy, policyPath, walls, ignoredFields } = options;
+  const { mode, sensitiveOrigins, trustedOrigins } = policy;
 
   const webhook = policy.webhook && createWebhook(policy.webhook);
   const follower = webhook && followLog(auditLog, session, webhook.push);
 
   if (policyPath) notice(`policy: ${policyPath}`);
+  if (ignoredFields.length > 0) {
+    notice(`WARNING: ignored ${ignoredFields.join(', ')} in it: a policy found by itself can only tighten protection. If you trust the file, pass --domveil-policy=${POLICY_FILE}`);
+  }
   if (mode === 'audit') notice('audit mode: threats are logged, not blocked');
   if (preset !== 'playwright' && sensitiveOrigins.length === 0) {
     notice(`with ${preset} servers only sensitiveOrigins can taint a session, and none are set, so only blockedOrigins restrict where data can go`);
   }
 
   // Playwright gets the wall inside the browser server instead, where cookies and redirects are visible.
-  const wall = preset === 'playwright' ? undefined : createTaintWall(policy);
+  const wall = preset === 'playwright' ? undefined : combineWalls(walls.map(createTaintWall));
   const egress = wall && {
     wall,
     guard: createUrlGuard({
@@ -54,7 +57,7 @@ function run(options: CliOptions): void {
     initScript: initScriptPath,
     initPage: fileURLToPath(new URL('./init-page.js', import.meta.url)),
   });
-  const config: InitPageConfig = { auditLog, session, mode, sensitiveOrigins, trustedOrigins, blockedOrigins };
+  const config: InitPageConfig = { auditLog, session, mode, walls };
   const child = spawn(command!, args, {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: preset === 'playwright' ? { ...process.env, [CONFIG_VARIABLE]: JSON.stringify(config) } : process.env,
@@ -70,7 +73,14 @@ function run(options: CliOptions): void {
   });
   onLine(process.stdin, filter.fromClient);
   onLine(child.stdout, filter.fromServer);
-  audit('start', { preset, mode, unsafeTools: options.allowUnsafeTools, sensitiveOrigins, trustedOrigins, ...(policyPath ? { policy: policyPath } : {}) });
+  audit('start', {
+    preset,
+    mode,
+    unsafeTools: options.allowUnsafeTools,
+    sensitiveOrigins,
+    trustedOrigins,
+    ...(policyPath ? { policy: policyPath, ignoredFields } : {}),
+  });
 
   // Upstream closes its browser and exits once its stdin ends.
   const stop = (): void => {
@@ -103,6 +113,7 @@ function init(args: readonly string[]): void {
   const unknown = args.find((arg) => arg !== '--force');
   if (unknown !== undefined) throw new Error(`unknown option: ${unknown}; usage: domveil init [--force]`);
   console.log(`wrote ${writeStarterPolicy(process.cwd(), args.includes('--force'))}`);
+  console.log(`Used from here on, but only to tighten protection. To loosen anything, pass --domveil-policy=${POLICY_FILE}`);
 }
 
 async function main(args: readonly string[]): Promise<void> {

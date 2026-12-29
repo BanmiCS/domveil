@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { compileOrigins, DEFAULT_POLICY, parsePolicy, parseWebhook, type Policy } from '@domveil/core';
+import { compileOrigins, DEFAULT_POLICY, parsePolicy, parseWebhook, tightenPolicy, type Policy, type TaintWallOptions } from '@domveil/core';
 
 /** `generic` is any stdio MCP server; only what crosses stdio can be guarded there. */
 export type Preset = 'playwright' | 'chrome-devtools' | 'generic';
@@ -12,8 +12,12 @@ export interface CliOptions {
   readonly sensitiveOrigins: readonly string[];
   readonly trustedOrigins: readonly string[];
   readonly preset: Preset;
-  /** The policy file with command-line options applied on top. */
+  /** The policy in force: command-line options and the policy file combined. */
   readonly policy: Policy;
+  /** Egress needs the consent of each. An auto-detected file adds one instead of changing the user's own. */
+  readonly walls: readonly TaintWallOptions[];
+  /** Fields of an auto-detected file that would have weakened protection. */
+  readonly ignoredFields: readonly string[];
   /** Where the policy came from, when there was a file. */
   readonly policyPath?: string;
   /** Path to a pinned cli.js for the preset; npx fetches the latest release when unset. */
@@ -28,9 +32,7 @@ export interface CliOptions {
 export interface InitPageConfig {
   readonly auditLog: string;
   readonly session: string;
-  readonly sensitiveOrigins: readonly string[];
-  readonly trustedOrigins: readonly string[];
-  readonly blockedOrigins: readonly string[];
+  readonly walls: readonly TaintWallOptions[];
   readonly mode: Policy['mode'];
 }
 
@@ -44,7 +46,8 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
        domveil report [--log <path>] [--json]          summarize the audit log
 
   --domveil-preset=<name>               playwright (default), chrome-devtools or generic
-  --domveil-policy=<path>               JSON policy (default: ./${POLICY_FILE}, if there is one)
+  --domveil-policy=<path>               JSON policy; ./${POLICY_FILE} is found by itself, but can then
+                                        only tighten protection, not loosen it
   --domveil-webhook=<url>               also POST audit events here
   --domveil-audit-log=<path>            JSONL audit log (default: ~/.domveil/audit.jsonl)
   --domveil-sensitive-origins=<a;b>     origins that taint the session on any visit
@@ -53,7 +56,7 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
   --domveil-allow-unsafe-tools          expose tools that run arbitrary code and bypass the firewall
   --version                             print the domveil version
 
-These options override the policy file. All others are passed to the wrapped server.`;
+These options override a policy file you name. All others are passed to the wrapped server.`;
 
 const NOT_STDIO = 'domveil only filters stdio';
 const FOREIGN_BROWSER = 'pages already open in your browser are not protected';
@@ -133,6 +136,12 @@ function parsePreset(value: string): Preset {
   throw new Error(`--domveil-preset must be playwright, chrome-devtools or generic, not "${value}"`);
 }
 
+const wallOptions = ({ sensitiveOrigins, trustedOrigins, blockedOrigins }: Policy): TaintWallOptions => ({
+  sensitiveOrigins,
+  trustedOrigins,
+  blockedOrigins,
+});
+
 function loadPolicy(path: string): Policy {
   const text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
   let value: unknown;
@@ -203,8 +212,7 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
 
   const explicit = veil.get('--domveil-policy');
   const policyPath = resolve(cwd, explicit ?? POLICY_FILE);
-  const hasFile = explicit !== undefined || existsSync(policyPath);
-  const file = hasFile ? loadPolicy(policyPath) : DEFAULT_POLICY;
+  const file = explicit === undefined ? DEFAULT_POLICY : loadPolicy(policyPath);
 
   const originFlag = (flag: string): string[] | undefined => {
     const value = veil.get(flag);
@@ -218,12 +226,15 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
   // Headers belong to the URL they were written for: they usually hold its token.
   const minSeverity = file.webhook?.minSeverity;
   const webhook = url === undefined ? file.webhook : parseWebhook({ url, ...(minSeverity === undefined ? {} : { minSeverity }) });
-  const policy: Policy = {
+  const chosen: Policy = {
     ...file,
     sensitiveOrigins: originFlag('--domveil-sensitive-origins') ?? file.sensitiveOrigins,
     trustedOrigins: originFlag('--domveil-trusted-origins') ?? file.trustedOrigins,
     ...(webhook === undefined ? {} : { webhook }),
   };
+  // Nobody asked for this file by name: it may have come with a cloned repository.
+  const found = explicit === undefined && existsSync(policyPath) ? tightenPolicy(chosen, loadPolicy(policyPath)) : undefined;
+  const policy = found?.policy ?? chosen;
 
   return {
     auditLog: resolve(cwd, veil.get('--domveil-audit-log') ?? join(homedir(), '.domveil', 'audit.jsonl')),
@@ -232,7 +243,9 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
     trustedOrigins: policy.trustedOrigins,
     preset,
     policy,
-    ...(hasFile ? { policyPath } : {}),
+    walls: found ? [chosen, policy].map(wallOptions) : [wallOptions(policy)],
+    ignoredFields: found?.ignored ?? [],
+    ...(explicit !== undefined || found ? { policyPath } : {}),
     ...(server === undefined ? {} : { server: resolve(cwd, server) }),
     ...(command === undefined ? {} : { command }),
     passthrough,

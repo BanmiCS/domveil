@@ -154,3 +154,26 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
     trusts: (origin) => (isTrusted(origin) || isSensitive(origin)) && !isBlocked(origin),
   };
 }
+
+/**
+ * Asks several walls and takes the strictest answer. Each one sees every visit, so adding a wall can only take
+ * permissions away: a request the first wall refuses stays refused whatever the others trust.
+ */
+export function combineWalls(walls: readonly TaintWall[]): TaintWall {
+  const taintedOrigins = (): string[] => [...new Set(walls.flatMap((wall) => wall.taintedOrigins()))];
+  return {
+    recordVisit(visit) {
+      const before = taintedOrigins().length;
+      for (const wall of walls) wall.recordVisit(visit);
+      return taintedOrigins().length > before;
+    },
+    recordSecret(value) {
+      for (const wall of walls) wall.recordSecret(value);
+    },
+    check(request) {
+      return walls.map((wall) => wall.check(request)).find(({ action }) => action === 'block') ?? { action: 'allow' };
+    },
+    taintedOrigins,
+    trusts: (origin) => walls.every((wall) => wall.trusts(origin)),
+  };
+}

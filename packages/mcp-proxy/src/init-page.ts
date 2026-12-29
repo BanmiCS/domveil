@@ -1,5 +1,5 @@
 // Loaded by `@playwright/mcp --init-page`: runs in the server process for every tab, before it navigates.
-import { createTaintWall } from '@domveil/core';
+import { combineWalls, createTaintWall } from '@domveil/core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { auditOnly, openAuditLog } from './audit.js';
 import { receiveReports } from './domReport.js';
@@ -17,7 +17,7 @@ const enforce = config.mode === 'enforce';
 const verdict = enforce ? audit : auditOnly(audit);
 
 // One wall for the whole process: the agent remembers what it read in other contexts and before a browser restart.
-const memory = createTaintWall(config);
+const memory = combineWalls(config.walls.map(createTaintWall));
 const wall: typeof memory = {
   ...memory,
   recordVisit(visit) {

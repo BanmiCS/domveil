@@ -1,6 +1,6 @@
 {
   "name": "@domveil/extension",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Manifest V3 overlay showing stripped DOM traps.",
   "license": "MIT",

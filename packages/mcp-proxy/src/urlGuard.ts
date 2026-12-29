@@ -60,6 +60,7 @@ const isNetwork = (url: URL): boolean => /^(?:https?|wss?):$/.test(url.protocol)
 export function createUrlGuard({ wall, onTaint, blockCode }: UrlGuardOptions): UrlGuard {
   let current: string | undefined;
 
+  const isTainted = (url: string): boolean => wall.taintedOrigins().includes(new URL(url).origin);
   const visit = (url: string): void => {
     if (wall.recordVisit({ url })) onTaint(new URL(url).origin);
   };
@@ -93,8 +94,8 @@ export function createUrlGuard({ wall, onTaint, blockCode }: UrlGuardOptions): U
       for (const [, url = ''] of text.matchAll(PAGE_LINE)) {
         if (!URL.canParse(url)) continue;
         visit(url);
-        // Page text can forge such a line, so it may only make the guard stricter.
-        if (wall.taintedOrigins().includes(new URL(url).origin)) current = url;
+        // Page text can forge such a line, so it may move the agent onto a tainted page but never off one.
+        if (isTainted(url) && !(current !== undefined && isTainted(current))) current = url;
       }
     },
 

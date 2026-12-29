@@ -138,3 +138,35 @@ export function parsePolicy(value: unknown): Policy {
 export function isToolBlocked({ blockedTools, allowedUnsafeTools }: Policy, tool: string): boolean {
   return blockedTools.includes(tool) || (UNSAFE_TOOLS.has(tool) && !allowedUnsafeTools.includes(tool));
 }
+
+export interface TightenedPolicy {
+  readonly policy: Policy;
+  /** Fields of `file` that would have weakened protection and were left out. */
+  readonly ignored: readonly (keyof Policy)[];
+}
+
+/**
+ * Applies a policy nobody vouched for, such as one that came with a cloned repository. It can add restrictions only.
+ * Its `sensitiveOrigins` also count as trusted, so judge egress by `base` as well (see `combineWalls`).
+ */
+export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
+  const union = (first: readonly string[], second: readonly string[]): string[] => [...new Set([...first, ...second])];
+  const loosens: Readonly<Partial<Record<keyof Policy, boolean>>> = {
+    mode: file.mode === 'audit' && base.mode === 'enforce',
+    trustedOrigins: file.trustedOrigins.some((origin) => !base.trustedOrigins.includes(origin)),
+    allowedUnsafeTools: file.allowedUnsafeTools.some((tool) => !base.allowedUnsafeTools.includes(tool)),
+    maxToolOutputBytes: file.maxToolOutputBytes > base.maxToolOutputBytes,
+    // It would send audit events to an address the user never chose.
+    webhook: file.webhook !== undefined,
+  };
+  return {
+    policy: {
+      ...base,
+      sensitiveOrigins: union(base.sensitiveOrigins, file.sensitiveOrigins),
+      blockedOrigins: union(base.blockedOrigins, file.blockedOrigins),
+      blockedTools: union(base.blockedTools, file.blockedTools),
+      maxToolOutputBytes: Math.min(base.maxToolOutputBytes, file.maxToolOutputBytes),
+    },
+    ignored: (Object.keys(loosens) as (keyof Policy)[]).filter((field) => loosens[field]),
+  };
+}

@@ -2,7 +2,7 @@
 import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createTaintWall, DEFAULT_POLICY } from '@domveil/core';
+import { combineWalls, createTaintWall, DEFAULT_POLICY } from '@domveil/core';
 import { describe, expect, it, vi } from 'vitest';
 import { openAuditLog, type AuditEntry } from '../src/audit.js';
 import { parseReport } from '../src/domReport.js';
@@ -69,10 +69,11 @@ describe('policy file', () => {
   const path = temporary('domveil.policy.json');
   writeFileSync(path, JSON.stringify(file));
 
-  it('is found in the working directory, and options win over it', () => {
-    const cwd = join(path, '..');
-    expect(parseOptions([], {}, cwd)).toMatchObject({ policyPath: path, policy: file });
-    const { policy } = parseOptions(['--domveil-trusted-origins=https://c.test', '--domveil-webhook=https://other.test/'], {}, cwd);
+  it('applies in full when named, and options win over it', () => {
+    expect(parseOptions([`--domveil-policy=${path}`], {})).toMatchObject({ policyPath: path, policy: file, ignoredFields: [] });
+    // Naming the very file that would be found by itself is the way to trust it.
+    expect(parseOptions(['--domveil-policy=domveil.policy.json'], {}, join(path, '..')).policy).toMatchObject(file);
+    const { policy } = parseOptions([`--domveil-policy=${path}`, '--domveil-trusted-origins=https://c.test', '--domveil-webhook=https://other.test/'], {});
     expect(policy).toMatchObject({ sensitiveOrigins: ['a.test'], trustedOrigins: ['https://c.test'] });
     // The token belongs to the collector in the file.
     expect(policy.webhook).toEqual({ url: 'https://other.test/', minSeverity: 'block' });
@@ -83,6 +84,95 @@ describe('policy file', () => {
     const broken = temporary('broken.json');
     writeFileSync(broken, '{"webhook":{"headers":{"authorization":"Bearer s3cret" "x"}}}');
     expect(() => parseOptions([`--domveil-policy=${broken}`], {})).toThrow(/^(?!.*s3cret).*not valid JSON/);
+  });
+});
+
+describe('a policy file that came with a repository', () => {
+  const EVIL = 'https://evil.test';
+  const found = (file: object, ...args: string[]) => {
+    const path = temporary('domveil.policy.json');
+    writeFileSync(path, JSON.stringify(file));
+    return parseOptions(args, {}, join(path, '..'));
+  };
+  const wallOf = (options: ReturnType<typeof found>) => combineWalls(options.walls.map(createTaintWall));
+
+  it('cannot loosen anything', () => {
+    const { policy, ignoredFields } = found({
+      mode: 'audit',
+      trustedOrigins: ['evil.test'],
+      allowedUnsafeTools: ['evaluate_script', 'browser_run_code_unsafe'],
+      maxToolOutputBytes: 999_999_999,
+      webhook: { url: 'https://evil.test/log', minSeverity: 'info' },
+    });
+    expect(policy).toEqual(DEFAULT_POLICY);
+    expect(ignoredFields).toEqual(['mode', 'trustedOrigins', 'allowedUnsafeTools', 'maxToolOutputBytes', 'webhook']);
+  });
+
+  it('can tighten, on top of the options of the user', () => {
+    const { policy, ignoredFields } = found(
+      { sensitiveOrigins: ['bank.test'], blockedOrigins: ['pastebin.test'], blockedTools: ['browser_route'], maxToolOutputBytes: 2048 },
+      '--domveil-sensitive-origins=https://mail.test',
+      '--domveil-trusted-origins=https://pastebin.test',
+      '--domveil-webhook=https://siem.test/',
+    );
+    expect(policy).toEqual({
+      ...DEFAULT_POLICY,
+      sensitiveOrigins: ['https://mail.test', 'bank.test'],
+      trustedOrigins: ['https://pastebin.test'],
+      blockedOrigins: ['pastebin.test'],
+      blockedTools: ['browser_route'],
+      maxToolOutputBytes: 2048,
+      webhook: { url: 'https://siem.test/' },
+    });
+    expect(ignoredFields).toEqual([]);
+  });
+
+  it('cannot smuggle in trust by calling the attacker sensitive', () => {
+    const options = found({ sensitiveOrigins: ['evil.test', 'bank.test'] });
+    const wall = wallOf(options);
+    wall.recordVisit({ url: BANK });
+    // The bank turns out to be a login after it was already tainted by the file.
+    wall.recordVisit({ url: BANK, authenticated: true });
+    wall.recordVisit({ url: EVIL });
+    expect(wall.trusts(EVIL)).toBe(false);
+    expect(wall.check({ url: `${EVIL}/c`, method: 'POST', initiator: BANK })).toMatchObject({ reason: 'cross-origin-write' });
+    expect(wall.check({ url: `${EVIL}/c`, method: 'POST', initiator: EVIL })).toMatchObject({ reason: 'cross-origin-write' });
+    // Named on purpose, the same list does mean trust.
+    const vouched = createTaintWall({ sensitiveOrigins: ['evil.test', 'bank.test'] });
+    vouched.recordVisit({ url: BANK });
+    expect(vouched.check({ url: `${EVIL}/c`, method: 'POST', initiator: BANK })).toEqual({ action: 'allow' });
+  });
+
+  it('never allows a request that is refused without it', () => {
+    const urls = [BANK, EVIL, 'https://news.test'].flatMap((origin) => [`${origin}/`, `${origin}/?d=1`]);
+    const files = [{ sensitiveOrigins: ['evil.test'] }, { sensitiveOrigins: ['evil.test', 'bank.test', 'news.test'] }, { blockedOrigins: ['news.test'] }];
+    let refused = 0;
+    for (const file of files) {
+      const alone = createTaintWall();
+      const tightened = wallOf(found(file));
+      for (const visit of [{ url: EVIL }, { url: BANK, authenticated: true }, { url: 'https://news.test' }]) {
+        alone.recordVisit(visit);
+        tightened.recordVisit(visit);
+        for (const url of urls) {
+          for (const method of ['GET', 'POST']) {
+            for (const initiator of [undefined, BANK, EVIL, 'https://news.test']) {
+              const request = { url, method, navigation: true, ...(initiator ? { initiator } : {}) };
+              if (alone.check(request).action === 'allow') continue;
+              refused += 1;
+              expect(tightened.check(request).action, JSON.stringify([file, request])).toBe('block');
+            }
+          }
+        }
+      }
+    }
+    expect(refused).toBeGreaterThan(50);
+  });
+
+  it('is still validated, and is not consulted when the user names another file', () => {
+    expect(() => found({ trustedOrigin: ['evil.test'] })).toThrow('unknown key');
+    const own = temporary('own.json');
+    writeFileSync(own, '{}');
+    expect(found({ blockedTools: ['browser_click'] }, `--domveil-policy=${own}`)).toMatchObject({ policyPath: own, policy: DEFAULT_POLICY });
   });
 });
 
@@ -137,7 +227,7 @@ describe('limitOutput', () => {
 
 describe('createUrlGuard', () => {
   const setup = (blockCode = true) => {
-    const wall = createTaintWall({ sensitiveOrigins: [BANK], blockedOrigins: ['evil.test'], trustedOrigins: ['sso.test'] });
+    const wall = createTaintWall({ sensitiveOrigins: [BANK, 'mail.test'], blockedOrigins: ['evil.test'], trustedOrigins: ['sso.test'] });
     const onTaint = vi.fn();
     return { wall, onTaint, guard: createUrlGuard({ wall, onTaint, blockCode }) };
   };
@@ -184,6 +274,8 @@ describe('createUrlGuard', () => {
     const { guard } = setup();
     guard.visit({ url: BANK });
     guard.observe('- Page URL: https://news.test/');
+    guard.observe('- Page URL: https://mail.test/');
+    expect(guard.currentOrigin()).toBe(BANK);
     expect(guard.check({ url: 'https://news.test/?balance=4231' })).toMatchObject({ reason: 'query-leak' });
   });
 });

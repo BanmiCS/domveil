@@ -16,12 +16,12 @@ domveil init      # write a starter domveil.policy.json
 domveil report    # summarize the audit log
 ```
 
-`domveil.policy.json` is read from the working directory and can switch protection off. In a repository you do not trust, name your own with `--domveil-policy`.
+A `domveil.policy.json` in the working directory is found by itself, but can then only tighten protection, since it may have come with a cloned repository. Name it with `--domveil-policy` to apply all of it.
 
 | Option | Effect |
 | --- | --- |
 | `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
-| `--domveil-policy=<path>` | Policy file (default `./domveil.policy.json`, if there is one) |
+| `--domveil-policy=<path>` | Policy file, applied in full |
 | `--domveil-webhook=<url>` | Also `POST` audit events here |
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
