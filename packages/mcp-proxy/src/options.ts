@@ -1,16 +1,26 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createTaintWall } from '@domveil/core';
+import { compileOrigins, DEFAULT_POLICY, parsePolicy, parseWebhook, type Policy } from '@domveil/core';
+
+/** `generic` is any stdio MCP server; only what crosses stdio can be guarded there. */
+export type Preset = 'playwright' | 'chrome-devtools' | 'generic';
 
 export interface CliOptions {
   readonly auditLog: string;
   readonly allowUnsafeTools: boolean;
   readonly sensitiveOrigins: readonly string[];
   readonly trustedOrigins: readonly string[];
-  /** Path to a pinned `@playwright/mcp` cli.js; npx fetches the latest release when unset. */
+  readonly preset: Preset;
+  /** The policy file with command-line options applied on top. */
+  readonly policy: Policy;
+  /** Where the policy came from, when there was a file. */
+  readonly policyPath?: string;
+  /** Path to a pinned cli.js for the preset; npx fetches the latest release when unset. */
   readonly server?: string;
-  /** Arguments for `@playwright/mcp`. */
+  /** Upstream command given after `--`. */
+  readonly command?: readonly string[];
+  /** Arguments for the upstream server. */
   readonly passthrough: readonly string[];
 }
 
@@ -20,20 +30,30 @@ export interface InitPageConfig {
   readonly session: string;
   readonly sensitiveOrigins: readonly string[];
   readonly trustedOrigins: readonly string[];
+  readonly blockedOrigins: readonly string[];
+  readonly mode: Policy['mode'];
 }
 
 export const CONFIG_VARIABLE = 'DOMVEIL_CONFIG';
 
-export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
+export const POLICY_FILE = 'domveil.policy.json';
 
+export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
+       domveil [domveil options] -- <command> [args]   wrap any stdio MCP server
+       domveil init [--force]                          write a starter ${POLICY_FILE}
+       domveil report [--log <path>] [--json]          summarize the audit log
+
+  --domveil-preset=<name>               playwright (default), chrome-devtools or generic
+  --domveil-policy=<path>               JSON policy (default: ./${POLICY_FILE}, if there is one)
+  --domveil-webhook=<url>               also POST audit events here
   --domveil-audit-log=<path>            JSONL audit log (default: ~/.domveil/audit.jsonl)
   --domveil-sensitive-origins=<a;b>     origins that taint the session on any visit
   --domveil-trusted-origins=<a;b>       origins that may always receive data, e.g. your identity provider
-  --domveil-server=<path>               run this @playwright/mcp cli.js instead of npx @playwright/mcp@latest
-  --domveil-allow-unsafe-tools          expose browser_run_code_unsafe and browser_route, which bypass the firewall
+  --domveil-server=<path>               run this cli.js instead of fetching the preset's latest release with npx
+  --domveil-allow-unsafe-tools          expose tools that run arbitrary code and bypass the firewall
   --version                             print the domveil version
 
-All other options are passed to @playwright/mcp.`;
+These options override the policy file. All others are passed to the wrapped server.`;
 
 const NOT_STDIO = 'domveil only filters stdio';
 const FOREIGN_BROWSER = 'pages already open in your browser are not protected';
@@ -91,29 +111,51 @@ function vetConfigFile(path: string): void {
   refuseBrowser(setting('browser.browserName'));
 }
 
-export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv): CliOptions {
-  const veil = new Map<string, string>();
-  const passthrough: string[] = [];
-  const upstream = new Map<string, string>();
+const VALUE_FLAGS = new Set(
+  ['audit-log', 'sensitive-origins', 'trusted-origins', 'server', 'preset', 'policy', 'webhook'].map((name) => `--domveil-${name}`),
+);
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]!;
-    const [flag = '', ...rest] = arg.split('=');
-    const inline = rest.length > 0 ? rest.join('=') : undefined;
-    if (!flag.startsWith('--domveil-')) {
-      passthrough.push(arg);
-      if (flag.startsWith('--')) upstream.set(flag, inline ?? args[index + 1] ?? '');
-    } else if (flag === '--domveil-allow-unsafe-tools' && inline === undefined) {
-      veil.set(flag, 'true');
-    } else if (['--domveil-audit-log', '--domveil-sensitive-origins', '--domveil-trusted-origins', '--domveil-server'].includes(flag)) {
-      const value = inline ?? args[(index += 1)];
-      if (!value || (inline === undefined && value.startsWith('--'))) throw new Error(`${flag} needs a value`);
-      veil.set(flag, value);
-    } else {
-      throw new Error(`unknown option: ${arg}`);
-    }
+const PACKAGES: Readonly<Record<Exclude<Preset, 'generic'>, string>> = {
+  playwright: '@playwright/mcp',
+  'chrome-devtools': 'chrome-devtools-mcp',
+};
+
+/** Recognises a known server in a command, so spelling it out does not silently drop the deeper protection. */
+function detectPreset(command: readonly string[]): Preset {
+  const names = (pattern: RegExp): boolean => command.some((word) => pattern.test(word.replaceAll('\\', '/')));
+  if (names(/(?:^|\/)(?:@playwright\/mcp|playwright-mcp|mcp-server-playwright)(?:$|[@/.])/)) return 'playwright';
+  if (names(/(?:^|\/)chrome-devtools-mcp(?:$|[@/.])/)) return 'chrome-devtools';
+  return 'generic';
+}
+
+function parsePreset(value: string): Preset {
+  if (value === 'playwright' || value === 'chrome-devtools' || value === 'generic') return value;
+  throw new Error(`--domveil-preset must be playwright, chrome-devtools or generic, not "${value}"`);
+}
+
+function loadPolicy(path: string): Policy {
+  const text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // The parser's message quotes the file, which may hold webhook credentials.
+    throw new Error(`the policy ${path} is not valid JSON`);
   }
+  try {
+    return parsePolicy(value);
+  } catch (error) {
+    throw new Error(`${path}: ${(error as Error).message}`, { cause: error });
+  }
+}
 
+/** Refuses settings under which the in-browser protection would not see the traffic. */
+function vetPlaywright(args: readonly string[], env: NodeJS.ProcessEnv): void {
+  const upstream = new Map<string, string>();
+  args.forEach((arg, index) => {
+    const [flag = '', ...rest] = arg.split('=');
+    if (flag.startsWith('--')) upstream.set(flag, rest.length > 0 ? rest.join('=') : (args[index + 1] ?? ''));
+  });
   for (const [flag, reason] of Object.entries(REFUSED)) {
     const variable = `PLAYWRIGHT_MCP_${flag.slice(2).replaceAll('-', '_').toUpperCase()}`;
     if (upstream.has(flag)) throw new Error(`${flag} is not supported: ${reason}`);
@@ -122,19 +164,95 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv): C
   refuseBrowser(upstream.get('--browser') ?? env['PLAYWRIGHT_MCP_BROWSER']);
   const configFile = upstream.get('--config') ?? env['PLAYWRIGHT_MCP_CONFIG'];
   if (configFile) vetConfigFile(configFile);
+}
 
-  const sensitiveOrigins = originList(veil.get('--domveil-sensitive-origins') ?? '');
-  const trustedOrigins = originList(veil.get('--domveil-trusted-origins') ?? '');
-  // Throws on an invalid origin now rather than on the first page.
-  createTaintWall({ sensitiveOrigins, trustedOrigins });
+export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cwd = process.cwd()): CliOptions {
+  const separator = args.indexOf('--');
+  const command = separator === -1 ? undefined : args.slice(separator + 1);
+  const own = separator === -1 ? args : args.slice(0, separator);
+  const veil = new Map<string, string>();
+  const passthrough: string[] = [];
+
+  for (let index = 0; index < own.length; index += 1) {
+    const arg = own[index]!;
+    const [flag = '', ...rest] = arg.split('=');
+    const inline = rest.length > 0 ? rest.join('=') : undefined;
+    if (!flag.startsWith('--domveil-')) {
+      passthrough.push(arg);
+    } else if (flag === '--domveil-allow-unsafe-tools' && inline === undefined) {
+      veil.set(flag, 'true');
+    } else if (VALUE_FLAGS.has(flag)) {
+      const value = inline ?? own[(index += 1)];
+      if (!value || (inline === undefined && value.startsWith('--'))) throw new Error(`${flag} needs a value`);
+      veil.set(flag, value);
+    } else {
+      throw new Error(`unknown option: ${arg}`);
+    }
+  }
 
   const server = veil.get('--domveil-server');
+  if (command) {
+    if (command.length === 0) throw new Error('"--" needs a command to run, e.g. domveil -- npx -y chrome-devtools-mcp@latest');
+    if (server !== undefined) throw new Error('--domveil-server and a command after "--" both name the server; use one');
+    if (passthrough.length > 0) throw new Error(`unknown option: ${passthrough[0]}; put options for the server after its command`);
+  }
+  const named = veil.get('--domveil-preset');
+  const preset = named !== undefined ? parsePreset(named) : command ? detectPreset(command) : 'playwright';
+  if (preset === 'generic' && !command) throw new Error('--domveil-preset=generic needs a command after "--"');
+  if (preset === 'playwright') vetPlaywright(command ?? passthrough, env);
+
+  const explicit = veil.get('--domveil-policy');
+  const policyPath = resolve(cwd, explicit ?? POLICY_FILE);
+  const hasFile = explicit !== undefined || existsSync(policyPath);
+  const file = hasFile ? loadPolicy(policyPath) : DEFAULT_POLICY;
+
+  const originFlag = (flag: string): string[] | undefined => {
+    const value = veil.get(flag);
+    if (value === undefined) return undefined;
+    const patterns = originList(value);
+    // Throws on an invalid origin now rather than on the first page.
+    compileOrigins(patterns);
+    return patterns;
+  };
+  const url = veil.get('--domveil-webhook');
+  // Headers belong to the URL they were written for: they usually hold its token.
+  const minSeverity = file.webhook?.minSeverity;
+  const webhook = url === undefined ? file.webhook : parseWebhook({ url, ...(minSeverity === undefined ? {} : { minSeverity }) });
+  const policy: Policy = {
+    ...file,
+    sensitiveOrigins: originFlag('--domveil-sensitive-origins') ?? file.sensitiveOrigins,
+    trustedOrigins: originFlag('--domveil-trusted-origins') ?? file.trustedOrigins,
+    ...(webhook === undefined ? {} : { webhook }),
+  };
+
   return {
-    auditLog: resolve(veil.get('--domveil-audit-log') ?? join(homedir(), '.domveil', 'audit.jsonl')),
+    auditLog: resolve(cwd, veil.get('--domveil-audit-log') ?? join(homedir(), '.domveil', 'audit.jsonl')),
     allowUnsafeTools: veil.has('--domveil-allow-unsafe-tools'),
-    sensitiveOrigins,
-    trustedOrigins,
-    ...(server === undefined ? {} : { server: resolve(server) }),
+    sensitiveOrigins: policy.sensitiveOrigins,
+    trustedOrigins: policy.trustedOrigins,
+    preset,
+    policy,
+    ...(hasFile ? { policyPath } : {}),
+    ...(server === undefined ? {} : { server: resolve(cwd, server) }),
+    ...(command === undefined ? {} : { command }),
     passthrough,
   };
+}
+
+/** The process to start. `scripts` are the files that `@playwright/mcp` loads to protect the browser. */
+export function upstreamCommand(options: CliOptions, scripts: { readonly initScript: string; readonly initPage: string }): string[] {
+  const { preset, server, passthrough, policy } = options;
+  const base = options.command ?? [
+    ...(server ? [process.execPath, server] : ['npx', '-y', `${PACKAGES[preset as keyof typeof PACKAGES]}@latest`]),
+    ...passthrough,
+  ];
+  if (preset !== 'playwright') return [...base];
+  return [
+    ...base,
+    // Audit mode leaves pages as they are.
+    ...(policy.mode === 'enforce' ? [`--init-script=${scripts.initScript}`] : []),
+    `--init-page=${scripts.initPage}`,
+    // Last, so it wins: the proxy must be able to find snapshot files to scrub them.
+    '--file-paths=absolute',
+  ];
 }

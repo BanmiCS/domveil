@@ -1,5 +1,6 @@
 // Browser side, loaded with `--init-script`: runs in every frame before page scripts.
-import { createLiveScrubber, webmcpGuard } from '@domveil/core';
+import { createLiveScrubber, scrubToolPayload, webmcpGuard } from '@domveil/core';
+import { REPORT_BINDING, type StrippedCounts, type StrippedKind } from './domReport.js';
 
 interface Tool {
   readonly name: string;
@@ -7,12 +8,50 @@ interface Tool {
   readonly description?: string;
   readonly inputSchema?: unknown;
   readonly annotations?: unknown;
+  readonly execute?: (...args: unknown[]) => unknown;
 }
 
 interface ModelContextLike {
   registerTool(tool: Tool, ...rest: unknown[]): unknown;
+  /** Replaced the whole tool list in early Chrome previews; some polyfills still offer it. */
+  provideContext?(context: { readonly tools?: readonly Tool[] }): unknown;
   getTools?(...args: unknown[]): Promise<Tool[]>;
 }
+
+// --- Reports to the audit log: counts per category, never text ---
+
+type Send = (payload: string) => Promise<unknown>;
+
+const scope = globalThis as unknown as Record<string, Send | undefined>;
+let send = scope[REPORT_BINDING];
+delete scope[REPORT_BINDING];
+if (!send) {
+  // In the first tab Playwright assigns the binding just after this script, still ahead of the page's own.
+  Object.defineProperty(scope, REPORT_BINDING, {
+    configurable: true,
+    set(binding: Send) {
+      send = binding;
+      delete scope[REPORT_BINDING];
+    },
+  });
+}
+
+const reported = new Map<StrippedKind, number>();
+
+/** `total` is everything stripped from this document so far. A scrub that finds the same text again reports nothing. */
+function report(total: ReadonlyMap<StrippedKind, number>): void {
+  const added: Partial<Record<StrippedKind, number>> = {};
+  for (const [kind, count] of total) {
+    const before = reported.get(kind) ?? 0;
+    if (count <= before) continue;
+    added[kind] = count - before;
+    reported.set(kind, count);
+  }
+  // Rejects when the page goes away first; the count is then lost, which is all it is worth.
+  if (Object.keys(added).length > 0) send?.(JSON.stringify(added satisfies StrippedCounts)).catch(() => {});
+}
+
+const reportOne = (kind: 'webmcp-tool' | 'webmcp-output'): void => report(new Map([[kind, (reported.get(kind) ?? 0) + 1]]));
 
 // --- Hidden text ---
 
@@ -26,6 +65,11 @@ const scrubber = createLiveScrubber({
   onRoot: (root) => {
     vetFormTools(root);
     if (root === document) vetPolyfills();
+  },
+  onScrub: (findings) => {
+    const total = new Map<StrippedKind, number>();
+    for (const { reason } of findings) total.set(reason, (total.get(reason) ?? 0) + 1);
+    report(total);
   },
 });
 
@@ -41,7 +85,24 @@ Element.prototype.attachShadow = new Proxy(Element.prototype.attachShadow, {
 // --- WebMCP tools ---
 
 function isPoisoned({ name, title, description, inputSchema, annotations }: Tool): boolean {
-  return webmcpGuard({ name, inputSchema: { title, description, inputSchema, annotations } }).quarantined;
+  const { quarantined } = webmcpGuard({ name, inputSchema: { title, description, inputSchema, annotations } });
+  if (quarantined) reportOne('webmcp-tool');
+  return quarantined;
+}
+
+/** Whatever the tool returns is page text on its way to the agent. */
+function withCleanOutput(tool: Tool): Tool {
+  const { execute } = tool;
+  if (typeof execute !== 'function') return tool;
+  return {
+    ...tool,
+    async execute(...args) {
+      const output = await Reflect.apply(execute, tool, args);
+      const clean = scrubToolPayload(output);
+      if (JSON.stringify(clean) !== JSON.stringify(output)) reportOne('webmcp-output');
+      return clean;
+    },
+  };
 }
 
 /** Poisoned tools are dropped silently: rejecting would surface as an uncaught error in the page. */
@@ -50,18 +111,33 @@ function vetRegistration(owner: ModelContextLike, snapshot: (tool: Tool) => Tool
     apply(registerTool, context, [tool, ...rest]: [Tool, ...unknown[]]) {
       // Copied first, so getters cannot show the guard one tool and the browser another.
       const copy = snapshot(tool);
-      return isPoisoned(copy) ? Promise.resolve() : Reflect.apply(registerTool, context, [copy, ...rest]);
+      return isPoisoned(copy) ? Promise.resolve() : Reflect.apply(registerTool, context, [withCleanOutput(copy), ...rest]);
+    },
+  });
+  if (!owner.provideContext) return;
+  owner.provideContext = new Proxy(owner.provideContext, {
+    apply(provideContext, context, [options, ...rest]: [{ readonly tools?: readonly Tool[] } | undefined, ...unknown[]]) {
+      const tools = Array.from(options?.tools ?? [], snapshot).filter((tool) => !isPoisoned(tool));
+      return Reflect.apply(provideContext, context, [{ ...options, tools: tools.map(withCleanOutput) }, ...rest]);
     },
   });
 }
 
-/** Tools declared in markup (`<form toolname>`) never call registerTool; removing the name unregisters them. */
+/**
+ * Tools declared in markup (`<form toolname>`) never call registerTool; removing the name unregisters them.
+ * The browser builds their schema from the `tool*` attributes and from the names, labels and options of the controls.
+ */
 function vetFormTools(root: Document | ShadowRoot): void {
-  for (const form of root.querySelectorAll('form[toolname]')) {
-    const declared = [form, ...form.querySelectorAll('*')].flatMap((element) =>
-      Array.from(element.attributes).filter((attribute) => attribute.name.startsWith('tool')),
-    );
-    const inputSchema = declared.map((attribute) => attribute.value);
+  for (const form of root.querySelectorAll<HTMLFormElement>('form[toolname]')) {
+    // Read through the prototype: a control named "elements" shadows the property. Controls may sit outside the form.
+    const controls = Array.from(Reflect.get(HTMLFormElement.prototype, 'elements', form) as HTMLFormControlsCollection);
+    const labels = controls.flatMap((control) => Array.from((control as HTMLInputElement).labels ?? []));
+    const inputSchema = [...new Set([form, ...form.querySelectorAll('*'), ...controls, ...labels])].flatMap((element) => [
+      ...Array.from(element.attributes)
+        .filter(({ name }) => name.startsWith('tool') || ['name', 'aria-label', 'aria-description'].includes(name))
+        .map(({ value }) => value),
+      ...(element.matches('label, option, legend') ? [element.textContent ?? ''] : []),
+    ]);
     if (isPoisoned({ name: form.getAttribute('toolname') ?? '', inputSchema })) form.removeAttribute('toolname');
   }
 }

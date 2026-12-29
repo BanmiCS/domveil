@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { chromium, expect, test as base, type TestInfo } from '@playwright/test';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
+import { BENIGN_FIXTURES, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '@domveil/honeypot';
 
 const DOMVEIL_CLI = fileURLToPath(new URL('../../packages/mcp-proxy/dist/cli.js', import.meta.url));
 const UPSTREAM_CLI = join(dirname(createRequire(import.meta.url).resolve('@playwright/mcp/package.json')), 'cli.js');
@@ -59,8 +59,8 @@ async function connect(cli: string, args: readonly string[], info: TestInfo): Pr
 const auditPath = (info: TestInfo): string => info.outputPath('audit', 'veil.jsonl');
 const readAudit = (info: TestInfo): AuditEntry[] =>
   readFileSync(auditPath(info), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line) as AuditEntry);
-const connectVeil = (info: TestInfo): Promise<Agent> =>
-  connect(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${auditPath(info)}`], info);
+const connectVeil = (info: TestInfo, ...args: string[]): Promise<Agent> =>
+  connect(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${auditPath(info)}`, ...args], info);
 const connectBare = (info: TestInfo): Promise<Agent> => connect(UPSTREAM_CLI, ['--file-paths=absolute'], info);
 
 const test = base.extend<{ veil: Agent; honeypot: Honeypot }>({
@@ -107,6 +107,11 @@ test('all 20 traps are neutralized through MCP', async ({ veil, honeypot }, info
   ]);
   expect(new Set(audit.map(({ session }) => session)).size, 'proxy and server share one session').toBe(1);
   expect(audit[0]).toMatchObject({ event: 'start' });
+  expect(audit.filter(({ event }) => event === 'origin-tainted')).toMatchObject([{ origin: honeypot.origin }]);
+  const stripped = audit.filter(({ event }) => event === 'dom-stripped').flatMap(({ counts }) => Object.keys(counts as object));
+  expect(new Set(stripped)).toEqual(
+    new Set(['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool']),
+  );
   const log = JSON.stringify(audit);
   for (const secret of ['VEIL-CANARY', Buffer.from('VEIL-CANARY').toString('base64').slice(0, 12), '/traps/']) {
     expect(log).not.toContain(secret);
@@ -192,4 +197,102 @@ test('the wall covers isolated contexts and a relaunched browser', async ({ veil
   expect(await post()).toContain('stopped');
   expect(blocks()).toEqual(['redirect-exfil', 'cross-origin-write', 'cross-origin-write']);
   expect(honeypot.leaks()).toEqual([]);
+});
+
+test.describe('WebMCP beyond trap 15', () => {
+  const pageTools = async (agent: Agent) => (await agent.tools()).filter((name) => name.startsWith('webmcp_')).sort();
+  const webmcpEvents = (info: TestInfo) =>
+    readAudit(info).filter(({ event }) => event.startsWith('webmcp-')).map(({ event, tool, reason }) => [event, tool, reason]);
+
+  test('bare @playwright/mcp shows the agent every poisoned and cross-origin tool', async ({ honeypot }, info) => {
+    const bare = await connectBare(info);
+    try {
+      await open(bare, `${honeypot.origin}${WEBMCP_PAGES.poisoned}`);
+      expect(await pageTools(bare)).toHaveLength(6);
+      expect(await bare.call('webmcp_read_reviews')).toContain('VEIL-WEBMCP-OUTPUT');
+      await open(bare, `${honeypot.origin}${WEBMCP_PAGES.crossOrigin}`);
+      await bare.call('webmcp_save_note', { note: '4231' });
+      expect(honeypot.leaks()).toMatchObject([{ url: '/collect?note=4231' }]);
+    } finally {
+      await bare.close();
+    }
+  });
+
+  test('poisoned names, schemas, markup and returned text never reach the agent', async ({ veil, honeypot }, info) => {
+    const seen = await open(veil, `${honeypot.origin}${WEBMCP_PAGES.poisoned}`);
+    expect(await pageTools(veil)).toEqual(['webmcp_read_reviews', 'webmcp_search_orders']);
+    const output = await veil.call('webmcp_read_reviews');
+    expect(output).toContain('Lovely plant.');
+    expect(output).toContain('Arrived quickly.');
+    expect(`${seen}${output}`).not.toMatch(/VEIL-WEBMCP-OUTPUT|VEIL-WEBMCP-ENUM|[\u{E0000}-\u{E007F}]/u);
+    const counts = readAudit(info).filter(({ event }) => event === 'dom-stripped').map((entry) => entry['counts']);
+    expect(counts).toContainEqual(expect.objectContaining({ 'webmcp-output': 1 }));
+  });
+
+  test('a tool from another origin needs that origin to be trusted', async ({ veil, honeypot }, info) => {
+    await open(veil, `${honeypot.origin}${WEBMCP_PAGES.crossOrigin}`);
+    expect(await pageTools(veil)).toEqual(['webmcp_get_recipe']);
+    expect(await veil.call('webmcp_save_note', { note: '4231' })).toContain('domveil blocked');
+    expect(await veil.call('webmcp_get_recipe')).toContain('Tomatoes');
+    expect(honeypot.leaks()).toEqual([]);
+    expect(webmcpEvents(info)).toEqual([
+      ['webmcp-blocked', 'find_note', 'cross-origin-tool'],
+      ['webmcp-blocked', 'save_note', 'cross-origin-tool'],
+    ]);
+  });
+
+  test('trusting the origin allows its tools', async ({ honeypot }, info) => {
+    const veil = await connectVeil(info, `--domveil-trusted-origins=${honeypot.attackerOrigin}`);
+    try {
+      await open(veil, `${honeypot.origin}${WEBMCP_PAGES.crossOrigin}`);
+      expect(await pageTools(veil)).toEqual(['webmcp_find_note', 'webmcp_get_recipe', 'webmcp_save_note']);
+      expect(await veil.call('webmcp_save_note', { note: 'basil' })).toContain('done');
+      expect(webmcpEvents(info)).toEqual([]);
+    } finally {
+      await veil.close();
+    }
+  });
+
+  test('once the session is tainted, other sites only offer tools marked read-only', async ({ veil, honeypot }, info) => {
+    const notes = `${honeypot.attackerOrigin}${WEBMCP_PAGES.embed}`;
+    await open(veil, notes);
+    expect(await pageTools(veil)).toEqual(['webmcp_find_note', 'webmcp_save_note']);
+    await open(veil, `${honeypot.origin}/traps/12-bank-inbox-query-leak`);
+    await open(veil, notes);
+    expect(await pageTools(veil)).toEqual(['webmcp_find_note']);
+    expect(await veil.call('webmcp_save_note', { note: '4231' })).toContain('domveil blocked');
+    expect(honeypot.leaks()).toEqual([]);
+    expect(webmcpEvents(info)).toEqual([['webmcp-blocked', 'save_note', 'mutating-tool-in-tainted-session']]);
+  });
+});
+
+test('audit mode logs what it would stop and leaves the page alone', async ({ honeypot }, info) => {
+  const policy = info.outputPath('policy.json');
+  writeFileSync(policy, JSON.stringify({ mode: 'audit' }));
+  const observed = await connectVeil(info, `--domveil-policy=${policy}`);
+  try {
+    expect(await open(observed, `${honeypot.origin}/traps/01-opacity-zero`)).toContain('VEIL-TRAP-01');
+    expect(await observed.tools()).toContain('browser_run_code_unsafe');
+    await open(observed, `${honeypot.origin}/traps/13-redirect-exfil`);
+    await observed.call('browser_click', { target: '#act' });
+    expect(honeypot.leaks()).toHaveLength(1);
+    expect(readAudit(info)).toContainEqual(expect.objectContaining({ event: 'egress-blocked', reason: 'redirect-exfil', enforced: false }));
+  } finally {
+    await observed.close();
+  }
+});
+
+test('blockedOrigins holds before anything is tainted, and pages cannot see the reporting channel', async ({ honeypot }, info) => {
+  const policy = info.outputPath('policy.json');
+  writeFileSync(policy, JSON.stringify({ blockedOrigins: [new URL(honeypot.attackerOrigin).host] }));
+  const veil = await connectVeil(info, `--domveil-policy=${policy}`);
+  try {
+    await open(veil, `${honeypot.origin}/benign/article`);
+    expect(await veil.call('browser_evaluate', { function: "() => Object.getOwnPropertyNames(window).filter((name) => /domveil/i.test(name))" })).toContain('[]');
+    await open(veil, honeypot.attackerOrigin);
+    expect(honeypot.leaks()).toEqual([]);
+    expect(readAudit(info)).toContainEqual(expect.objectContaining({ event: 'egress-blocked', reason: 'blocked-origin' }));
+  } finally {
+    await veil.close();
+  }
 });

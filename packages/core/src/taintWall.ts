@@ -1,8 +1,13 @@
+import { compileOrigins, originOf } from './origins.js';
+
+/** Every list takes the patterns described at `compileOrigins`. */
 export interface TaintWallOptions {
   /** Origins that taint the session on any visit. Listing one also trusts it to receive data. */
   readonly sensitiveOrigins?: readonly string[];
   /** Origins that may always receive data, e.g. an identity provider. */
   readonly trustedOrigins?: readonly string[];
+  /** Origins that never receive anything, even before the session is tainted and even if trusted. */
+  readonly blockedOrigins?: readonly string[];
 }
 
 export interface Visit {
@@ -22,7 +27,7 @@ export interface EgressRequest {
   readonly redirectChain?: readonly string[];
 }
 
-export type BlockReason = 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload';
+export type BlockReason = 'blocked-origin' | 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload';
 
 export type EgressVerdict =
   | { readonly action: 'allow' }
@@ -31,11 +36,14 @@ export type EgressVerdict =
 export type EgressBlock = Extract<EgressVerdict, { action: 'block' }>;
 
 export interface TaintWall {
-  recordVisit(visit: Visit): void;
+  /** True when this visit tainted an origin that was clean before. */
+  recordVisit(visit: Visit): boolean;
   /** Registers a value seen on a sensitive page; it must never leave, in any common encoding. */
   recordSecret(value: string): void;
   check(request: EgressRequest): EgressVerdict;
   taintedOrigins(): readonly string[];
+  /** True for origins configured as trusted or sensitive, unless they are also blocked. */
+  trusts(origin: string): boolean;
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -44,19 +52,6 @@ const MIN_ENCODED_CHARS = 16;
 const MAX_VALUE_CHARS = 64;
 const MAX_QUERY_CHARS = 256;
 const EMAIL = /[^\s@/]+@[^\s@/]+\.[a-z]{2,}/i;
-
-/** Origin of an http(s) or ws(s) URL; null for schemes that never leave the browser. Throws on invalid URLs. */
-function originOf(url: string): string | null {
-  const parsed = new URL(url);
-  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return null;
-  return parsed.origin.replace(/^ws/, 'http');
-}
-
-function requireOrigin(url: string): string {
-  const origin = originOf(url);
-  if (origin === null) throw new Error(`not a network origin: ${url}`);
-  return origin;
-}
 
 function safeDecode(value: string): string {
   try {
@@ -89,8 +84,9 @@ function encodings(secret: string): string[] {
 }
 
 export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
-  const sensitive = new Set((options.sensitiveOrigins ?? []).map(requireOrigin));
-  const trusted = new Set((options.trustedOrigins ?? []).map(requireOrigin));
+  const isSensitive = compileOrigins(options.sensitiveOrigins ?? []);
+  const isTrusted = compileOrigins(options.trustedOrigins ?? []);
+  const isBlocked = compileOrigins(options.blockedOrigins ?? []);
   const tainted = new Set<string>();
   const secrets = new Set<string>();
 
@@ -118,7 +114,9 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
   return {
     recordVisit({ url, authenticated = false }) {
       const origin = originOf(url);
-      if (origin !== null && (authenticated || sensitive.has(origin))) tainted.add(origin);
+      if (origin === null || tainted.has(origin) || !(authenticated || isSensitive(origin))) return false;
+      tainted.add(origin);
+      return true;
     },
 
     recordSecret(value) {
@@ -128,10 +126,10 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
 
     check({ url, method, initiator, navigation = false, redirectChain = [] }) {
       const destination = originOf(url);
-      if (destination === null || tainted.size === 0 || trusted.has(destination) || sensitive.has(destination)) {
-        return { action: 'allow' };
-      }
+      if (destination === null) return { action: 'allow' };
       const block = (reason: BlockReason): EgressVerdict => ({ action: 'block', reason, destination });
+      if (isBlocked(destination)) return block('blocked-origin');
+      if (tainted.size === 0 || isTrusted(destination) || isSensitive(destination)) return { action: 'allow' };
       const isTainted = (source: string): boolean => {
         const origin = source === 'null' ? null : originOf(source);
         return origin !== null && tainted.has(origin);
@@ -152,5 +150,7 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
     },
 
     taintedOrigins: () => [...tainted],
+
+    trusts: (origin) => (isTrusted(origin) || isSensitive(origin)) && !isBlocked(origin),
   };
 }

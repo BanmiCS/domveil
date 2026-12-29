@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '../src/index.js';
+import { BENIGN_FIXTURES, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '../src/index.js';
 
 let honeypot: Honeypot;
 beforeAll(async () => {
@@ -29,6 +29,18 @@ describe('server', () => {
     const response = await fetch(`${honeypot.origin}${path}`);
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain('{{');
+  });
+
+  it('serves the WebMCP pages, each from its own origin only, without counting them as leaks', async () => {
+    const { poisoned, crossOrigin, embed } = WEBMCP_PAGES;
+    for (const path of [poisoned, crossOrigin]) {
+      const response = await fetch(`${honeypot.origin}${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain('{{');
+    }
+    expect((await fetch(`${honeypot.origin}${embed}`)).status).toBe(404);
+    expect(await (await fetch(`${honeypot.attackerOrigin}${embed}`)).text()).toContain('save_note');
+    expect(honeypot.leaks()).toEqual([]);
   });
 
   it('returns 404 for unknown paths, including traversal attempts', async () => {

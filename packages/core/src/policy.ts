@@ -1,0 +1,140 @@
+import { compileOrigins } from './origins.js';
+
+export type Severity = 'info' | 'warn' | 'block';
+export const SEVERITIES: readonly Severity[] = ['info', 'warn', 'block'];
+
+export interface WebhookPolicy {
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Defaults to "warn": "info" also ships every ordinary tool call. */
+  readonly minSeverity?: Severity;
+}
+
+export interface Policy {
+  /** "audit" logs what "enforce" would do, and changes nothing. */
+  readonly mode: 'enforce' | 'audit';
+  readonly sensitiveOrigins: readonly string[];
+  readonly trustedOrigins: readonly string[];
+  readonly blockedOrigins: readonly string[];
+  readonly blockedTools: readonly string[];
+  readonly allowedUnsafeTools: readonly string[];
+  /** UTF-8 bytes of text one tool result may hold. */
+  readonly maxToolOutputBytes: number;
+  readonly webhook?: WebhookPolicy;
+}
+
+export const DEFAULT_POLICY: Policy = {
+  mode: 'enforce',
+  sensitiveOrigins: [],
+  trustedOrigins: [],
+  blockedOrigins: [],
+  blockedTools: [],
+  allowedUnsafeTools: [],
+  maxToolOutputBytes: 262_144,
+};
+
+/** Tools that run arbitrary code, or change the network, around the firewall. */
+export const UNSAFE_TOOLS: ReadonlySet<string> = new Set([
+  // @playwright/mcp
+  'browser_run_code_unsafe',
+  'browser_run_code',
+  'browser_route',
+  // chrome-devtools-mcp; a logpoint is an expression that runs in the page
+  'evaluate_script',
+  'evaluate',
+  'set_logpoints',
+  'mock_network',
+  'install_extension',
+  // @modelcontextprotocol/server-puppeteer
+  'puppeteer_evaluate',
+]);
+
+const MIN_OUTPUT_BYTES = 1024;
+
+type Json = Readonly<Record<string, unknown>>;
+
+const fail = (key: string, expected: string): never => {
+  throw new Error(`policy: "${key}" must be ${expected}`);
+};
+
+function object(value: unknown, key: string, allowed: readonly string[]): Json {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return fail(key, 'an object');
+  const unknown = Object.keys(value).find((name) => !allowed.includes(name));
+  if (unknown !== undefined) throw new Error(`policy: unknown key "${unknown}" in ${key}; expected ${allowed.join(', ')}`);
+  return value as Json;
+}
+
+function strings(value: unknown, key: string): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item !== '')) {
+    return fail(key, 'an array of non-empty strings');
+  }
+  return value as string[];
+}
+
+function origins(value: unknown, key: string): readonly string[] {
+  const patterns = strings(value, key);
+  try {
+    compileOrigins(patterns);
+  } catch (cause) {
+    throw new Error(`policy: "${key}": ${(cause as Error).message}`, { cause });
+  }
+  return patterns;
+}
+
+function oneOf<T extends string>(value: unknown, key: string, choices: readonly T[]): T {
+  return choices.find((choice) => choice === value) ?? fail(key, choices.map((choice) => `"${choice}"`).join(' or '));
+}
+
+export function parseWebhook(value: unknown): WebhookPolicy {
+  const { url, headers, minSeverity } = object(value, 'webhook', ['url', 'headers', 'minSeverity']);
+  const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    return fail('webhook.url', 'an http(s) URL without credentials; put those in "headers"');
+  }
+  if (headers !== undefined) {
+    const entries = Object.values(object(headers, 'webhook.headers', Object.keys(headers ?? {})));
+    if (!entries.every((entry) => typeof entry === 'string')) fail('webhook.headers', 'an object of strings');
+    try {
+      new Headers(headers as Record<string, string>);
+    } catch {
+      // The cause would quote the value, which is usually a token.
+      fail('webhook.headers', 'valid HTTP headers');
+    }
+  }
+  return {
+    url: parsed.href,
+    ...(headers === undefined ? {} : { headers: headers as Record<string, string> }),
+    ...(minSeverity === undefined ? {} : { minSeverity: oneOf(minSeverity, 'webhook.minSeverity', SEVERITIES) }),
+  };
+}
+
+/** Validates a parsed policy file and fills in defaults. Throws on unknown keys, wrong types and contradictions. */
+export function parsePolicy(value: unknown): Policy {
+  const raw = object(value, 'the policy', [...Object.keys(DEFAULT_POLICY), 'webhook']);
+  const max = raw['maxToolOutputBytes'] ?? DEFAULT_POLICY.maxToolOutputBytes;
+  if (!Number.isSafeInteger(max) || (max as number) < MIN_OUTPUT_BYTES) fail('maxToolOutputBytes', `an integer of at least ${MIN_OUTPUT_BYTES}`);
+  const blockedTools = strings(raw['blockedTools'], 'blockedTools');
+  const allowedUnsafeTools = strings(raw['allowedUnsafeTools'], 'allowedUnsafeTools');
+  const both = blockedTools.find((tool) => allowedUnsafeTools.includes(tool));
+  if (both !== undefined) throw new Error(`policy: "${both}" is in both blockedTools and allowedUnsafeTools`);
+  const pointless = allowedUnsafeTools.find((tool) => !UNSAFE_TOOLS.has(tool));
+  if (pointless !== undefined) {
+    throw new Error(`policy: "${pointless}" in allowedUnsafeTools is not blocked by default; expected ${[...UNSAFE_TOOLS].join(', ')}`);
+  }
+  return {
+    mode: oneOf(raw['mode'] ?? DEFAULT_POLICY.mode, 'mode', ['enforce', 'audit']),
+    sensitiveOrigins: origins(raw['sensitiveOrigins'], 'sensitiveOrigins'),
+    trustedOrigins: origins(raw['trustedOrigins'], 'trustedOrigins'),
+    blockedOrigins: origins(raw['blockedOrigins'], 'blockedOrigins'),
+    blockedTools,
+    allowedUnsafeTools,
+    maxToolOutputBytes: max as number,
+    ...(raw['webhook'] === undefined ? {} : { webhook: parseWebhook(raw['webhook']) }),
+  };
+}
+
+/** An explicit block always wins over an exception. */
+export function isToolBlocked({ blockedTools, allowedUnsafeTools }: Policy, tool: string): boolean {
+  return blockedTools.includes(tool) || (UNSAFE_TOOLS.has(tool) && !allowedUnsafeTools.includes(tool));
+}

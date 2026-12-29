@@ -2,7 +2,7 @@
 
 [![Left: a hijacked agent leaks the bank balance. Right: domveil strips the hidden prompt and blocks the redirect.](artifacts/demo-preview.png)](artifacts/demo-split.mp4)
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) over stdio, removes hidden prompt injections before the agent reads them, and blocks data exfiltration once the session has touched a signed-in site. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), or any other stdio MCP server, removes hidden prompt injections before the agent reads them, and blocks data exfiltration once the session has touched a signed-in site. No LLM calls at runtime.
 
 **20/20** attack traps blocked · **5/5** benign fixtures intact · **0.36 ms** p50, **0.56 ms** p95 per page ([how it was measured](#benchmark))
 
@@ -16,22 +16,125 @@ Needs Node 20.19+ and Google Chrome (the upstream default browser). Add this to 
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall.
 
+## Other MCP servers
+
+Put the server's own command after `--`:
+
+```json
+{ "mcpServers": { "domveil": { "command": "npx", "args": ["-y", "domveil", "--domveil-sensitive-origins=https://bank.example", "--", "npx", "-y", "chrome-devtools-mcp@latest"] } } }
+```
+
+`domveil -- node ./custom-server.js` works the same way. How much domveil can do depends on what it can see:
+
+| | `playwright` | `chrome-devtools`, `generic` |
+| --- | --- | --- |
+| Tool lists, results, resources and snapshots scrubbed, output size capped | yes | yes |
+| Code-running tools blocked | yes | yes |
+| Text hidden by CSS removed | yes | **no**, only known phrases and invisible characters |
+| Session tainted by | logins and `sensitiveOrigins` | `sensitiveOrigins` only |
+| Egress judged on | every request and redirect | URLs in tool arguments |
+
+`@playwright/mcp` and `chrome-devtools-mcp` are recognised in the command. `--domveil-preset=<playwright|chrome-devtools|generic>` overrides that, and without a command it picks the server to fetch.
+
+## Policy
+
+`domveil init` writes a starter `domveil.policy.json`, which is picked up from the working directory. `--domveil-policy=<path>` names another file.
+
+```json
+{
+  "mode": "enforce",
+  "sensitiveOrigins": ["*.bank.example"],
+  "trustedOrigins": ["https://sso.example"],
+  "blockedOrigins": ["pastebin.com"],
+  "blockedTools": ["browser_file_upload"],
+  "allowedUnsafeTools": [],
+  "maxToolOutputBytes": 262144,
+  "webhook": { "url": "https://siem.example/ingest", "headers": { "Authorization": "Bearer ..." }, "minSeverity": "warn" }
+}
+```
+
+- `"mode": "audit"` logs every verdict and changes nothing. It gives **no protection**; use it to see what `enforce` would do.
+- An origin is `https://bank.example` (exact), `bank.example` (any scheme and port), `*.bank.example` (subdomains only) or `http://localhost:*`. `blockedOrigins` beats `trustedOrigins`.
+- `blockedTools` beats `allowedUnsafeTools`, which lifts the built-in block on single tools such as `evaluate_script`.
+- Longer tool output is cut. Images do not count.
+- Unknown keys and wrong types stop domveil from starting. Command-line options override the file.
+
+**A policy file can switch protection off.** In a repository you do not trust, pass `--domveil-policy` explicitly, so that its own `domveil.policy.json` is ignored. The file in use is printed at startup and logged.
+
+## WebMCP
+
+Pages can offer tools to agents through `document.modelContext.registerTool` and `<form toolname>`. Behind the Playwright preset, domveil:
+
+- withholds tools with instructions or invisible characters in their name, description, schema, labels or options, and scrubs what tools return
+- withholds tools from a cross-origin frame unless that origin is trusted
+- withholds tools without `readOnlyHint` once another site has tainted the session; on the signed-in site itself they stay, and are logged
+
+`readOnlyHint` is the page's own claim, so the egress rules still apply. With `chrome-devtools-mcp`, poisoned tools are refused and the taint rule applies, but that server does not say which frame a tool came from.
+
+## Audit log
+
+Every verdict is one JSON line in `~/.domveil/audit.jsonl`, without URLs, arguments or page text.
+
+```text
+$ domveil report
+Audit log  /Users/you/.domveil/audit.jsonl
+Period     2026-12-29 23:30 to 2026-12-29 23:30 UTC
+
+  Sessions                        1
+  Tool calls                     43
+  Traps stripped                 22
+  Exfiltration attempts blocked   3
+  Tools blocked                   1
+
+Traps stripped
+  transparent                     4
+  clipped                         3
+  unicode                         3
+  hostile-label                   2
+  off-screen                      2
+  tiny-font                       2
+  tool-text-injection             2
+  color-match                     1
+  comment                         1
+  invisible                       1
+  and 1 more (see --json)
+
+Exfiltration blocked
+  cross-origin-write              1
+  query-leak                      1
+  redirect-exfil                  1
+
+Blocked tools
+  webmcp_get_order_status         1
+
+Tainted origins (sessions)
+  http://127.0.0.1:4790           1
+```
+
+That is one session through the 20 traps of the test suite. `--log <path>` reads another file and `--json` prints everything. Text hidden by CSS is counted with the Playwright preset only.
+
+A webhook (`--domveil-webhook=<url>` or the policy) gets the same events as JSON `POST`s, with URLs cut to their origin and anything token-like removed. Delivery has a 2 s timeout and a bounded queue, and never delays the agent. If the collector is down, events are dropped there but stay in the local log.
 
 ## Options
 
-Other options are passed through to `@playwright/mcp`.
+All other options are passed to the wrapped server.
 
 | Option | Effect |
 | --- | --- |
+| `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
+| `--domveil-policy=<path>` | Policy file (default `./domveil.policy.json`, if there is one) |
+| `--domveil-webhook=<url>` | Also `POST` audit events here |
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
 | `--domveil-trusted-origins=<a;b>` | Always allowed to receive data, e.g. your SSO, payment provider or API host |
-| `--domveil-server=<path>` | Run a pinned `@playwright/mcp` `cli.js` instead of `npx @playwright/mcp@latest` |
-| `--domveil-allow-unsafe-tools` | Expose `browser_run_code_unsafe` and `browser_route`, which bypass the firewall |
+| `--domveil-server=<path>` | Run a pinned `cli.js` instead of fetching the latest release with `npx` |
+| `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall, such as `browser_run_code_unsafe` and `evaluate_script` |
 
-`--port`, `--host`, `--extension`, `--cdp-endpoint`, `--endpoint`, `--bind`, Firefox and WebKit are refused, because the firewall cannot guard them. The same goes for their environment variables and for those settings in a `--config` file, which must be JSON.
+With Playwright, `--port`, `--host`, `--extension`, `--cdp-endpoint`, `--endpoint`, `--bind`, Firefox and WebKit are refused, because the firewall cannot guard them. The same goes for their environment variables and for those settings in a `--config` file, which must be JSON.
 
 ## Architecture
+
+With the Playwright preset:
 
 ```text
   MCP client (agent)
@@ -50,8 +153,10 @@ Other options are passed through to `@playwright/mcp`.
         ▼
      Chromium ──✕──▶ untrusted origin   (once the session is tainted)
 
-  packages/core: visibilityDiff · unicodeScrub · taintWall · webmcpGuard
+  packages/core: visibilityDiff · unicodeScrub · taintWall · webmcpGuard · policy
 ```
+
+Other servers get the top box, with URL checks added to it.
 
 | Package | Role |
 | --- | --- |
@@ -66,7 +171,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test:attacks`: **99/99 tests passed**.
+`pnpm test:attacks`: **115/115 tests passed**.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -95,7 +200,7 @@ The traps were written alongside the defence, so this is a regression suite, not
 - Blocking cross-origin writes can break legitimate flows, including apps that call their own API on another origin. Add those origins to `--domveil-trusted-origins`.
 - A site that sets its own `HttpOnly` cookie looks signed in, so it may send data to itself even if the agent typed in something it read elsewhere. The wall cannot tell it from a second real login.
 - The extension does **not** block network requests; only the proxy does.
-- The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too.
+- The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too. `chrome-devtools-mcp` was tried by hand at 1.17.0 and is not part of the test suite.
 
 ## Extension
 

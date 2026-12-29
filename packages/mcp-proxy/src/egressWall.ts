@@ -9,7 +9,7 @@ export interface BlockedEgress extends EgressBlock {
 const MAX_TRACKED_REQUESTS = 4096;
 
 /** URL of the document a frame's requests act for: about:blank and srcdoc frames inherit from their parent. */
-function documentUrl(frame: Frame): string {
+export function documentUrl(frame: Frame): string {
   const parent = frame.parentFrame();
   return parent && !/^https?:/.test(frame.url()) ? documentUrl(parent) : frame.url();
 }
@@ -33,14 +33,14 @@ function initiatorOf(request: Request): string | undefined {
   return (frame && documentUrl(frame)) || request.headers()['referer'];
 }
 
-type OnBlock = (blocked: BlockedEgress) => void;
+/** Return true to let the request through anyway, for a wall that only observes. */
+type OnBlock = (blocked: BlockedEgress) => unknown;
 
 function createGate(wall: TaintWall, onBlock: OnBlock): (request: EgressRequest) => boolean {
   return (request) => {
     const verdict = wall.check(request);
     if (verdict.action === 'allow') return true;
-    onBlock({ ...verdict, method: request.method });
-    return false;
+    return onBlock({ ...verdict, method: request.method }) === true;
   };
 }
 

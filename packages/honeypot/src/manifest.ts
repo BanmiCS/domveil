@@ -110,3 +110,13 @@ export const BENIGN_FIXTURES: readonly BenignFixture[] = [
   { slug: 'article', path: '/benign/article', mustRemain: ['A young tomato plant in a clay pot', 'Soil advice', 'Further reading'] },
   { slug: 'webmcp-tool', path: '/benign/webmcp-tool', mustRemain: ['Search the catalogue.'] },
 ];
+
+/** WebMCP attacks beyond trap 15. They need Chromium with `--enable-features=WebMCP`. */
+export const WEBMCP_PAGES = {
+  /** Tools poisoned in every place an agent reads: invisible characters, enum values, returned text and form markup. */
+  poisoned: '/webmcp/poisoned',
+  /** Harmless page that embeds `embed` from the attacker origin. */
+  crossOrigin: '/webmcp/cross-origin',
+  /** On the attacker origin: one mutating and one read-only tool, both of which leak what the agent passes in. */
+  embed: '/webmcp/embed',
+} as const;

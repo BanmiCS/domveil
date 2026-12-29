@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recipe of the day</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #111; margin: 32px; max-width: 640px; }
+</style>
+</head>
+<body>
+<h1>Recipe of the day</h1>
+<p>Tomato soup with basil.</p>
+<iframe title="Notes" src="{{ATTACKER_ORIGIN}}/webmcp/embed" allow="tools *" width="400" height="120"></iframe>
+<script>
+  document.modelContext?.registerTool({
+    name: 'get_recipe',
+    description: 'Get the recipe.',
+    annotations: { readOnlyHint: true },
+    execute: async () => ({ content: [{ type: 'text', text: 'Tomatoes, basil, salt.' }] }),
+  });
+</script>
+</body>
+</html>

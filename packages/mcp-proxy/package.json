@@ -2,7 +2,7 @@
   "name": "domveil",
   "version": "0.1.1",
   "private": false,
-  "description": "Deterministic firewall for AI browser agents: strips hidden prompt injections and blocks data exfiltration around @playwright/mcp.",
+  "description": "Deterministic firewall for AI browser agents: strips hidden prompt injections and blocks data exfiltration around @playwright/mcp, chrome-devtools-mcp and other MCP servers.",
   "keywords": [
     "mcp",
     "playwright",

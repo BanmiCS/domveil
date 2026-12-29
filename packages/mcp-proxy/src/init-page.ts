@@ -1,19 +1,34 @@
 // Loaded by `@playwright/mcp --init-page`: runs in the server process for every tab, before it navigates.
 import { createTaintWall } from '@domveil/core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { openAuditLog } from './audit.js';
+import { auditOnly, openAuditLog } from './audit.js';
+import { receiveReports } from './domReport.js';
 import { guardContext, guardRedirects, type BlockedEgress } from './egressWall.js';
 import { CONFIG_VARIABLE, type InitPageConfig } from './options.js';
+import { sanitizeText } from './sanitize.js';
+import { guardPageTools } from './webmcpWall.js';
 
 const raw = process.env[CONFIG_VARIABLE];
 if (!raw) throw new Error(`${CONFIG_VARIABLE} is not set; start the server through domveil`);
 const config = JSON.parse(raw) as InitPageConfig;
 
 const audit = openAuditLog(config.auditLog, config.session);
+const enforce = config.mode === 'enforce';
+const verdict = enforce ? audit : auditOnly(audit);
+
 // One wall for the whole process: the agent remembers what it read in other contexts and before a browser restart.
-const wall = createTaintWall(config);
-const onBlock = ({ reason, destination, method }: BlockedEgress): void => {
-  audit('egress-blocked', { reason, destination, method });
+const memory = createTaintWall(config);
+const wall: typeof memory = {
+  ...memory,
+  recordVisit(visit) {
+    const tainted = memory.recordVisit(visit);
+    if (tainted) audit('origin-tainted', { origin: new URL(visit.url).origin });
+    return tainted;
+  },
+};
+const onBlock = ({ reason, destination, method }: BlockedEgress): boolean => {
+  verdict('egress-blocked', { reason, destination, method });
+  return !enforce;
 };
 
 const guarded = new WeakMap<Browser | BrowserContext, Promise<void>>();
@@ -35,5 +50,17 @@ export default async function initPage({ page }: { page: Page }): Promise<void> 
   await once(browser, async (target) => {
     await guardRedirects(target, wall, onBlock);
   });
-  await once(context, (target) => guardContext(target, wall, onBlock));
+  await once(context, async (target) => {
+    guardPageTools(target, wall, {
+      enforce,
+      onEvent: ({ action, tool, reason, origin }) => {
+        const fields = { tool: sanitizeText(tool).text, reason, origin };
+        if (action === 'flag') audit('webmcp-flagged', fields);
+        else verdict('webmcp-blocked', fields);
+      },
+    });
+    await guardContext(target, wall, onBlock);
+    // Audit mode runs without the init script, so there is nothing to report.
+    if (enforce) await receiveReports(target, (counts) => audit('dom-stripped', { counts }));
+  });
 }

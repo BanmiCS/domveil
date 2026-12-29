@@ -2,63 +2,75 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { Readable } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { createTaintWall } from '@domveil/core';
 import { openAuditLog } from './audit.js';
 import { createFilter } from './filter.js';
 import { initScriptPath } from './index.js';
-import { CONFIG_VARIABLE, parseOptions, USAGE, type CliOptions, type InitPageConfig } from './options.js';
+import { writeStarterPolicy } from './init.js';
+import { onLine } from './lines.js';
+import { CONFIG_VARIABLE, parseOptions, upstreamCommand, USAGE, type CliOptions, type InitPageConfig } from './options.js';
+import { parseReportArgs, printReport } from './report.js';
+import { createUrlGuard } from './urlGuard.js';
+import { createWebhook, followLog } from './webhook.js';
 
-/** Splits on "\n" only. node:readline also splits on U+2028, which is legal inside a JSON string. */
-function onLine(stream: Readable, handle: (line: string) => void): void {
-  const decoder = new StringDecoder('utf8');
-  let partial: string[] = [];
-  stream.on('data', (chunk: Buffer) => {
-    const [head = '', ...lines] = decoder.write(chunk).split('\n');
-    partial.push(head);
-    for (const next of lines) {
-      const line = partial.join('').trim();
-      partial = [next];
-      if (line !== '') handle(line);
-    }
-  });
-}
+/** MCP clients kill a server that takes much longer than this to exit. */
+const WEBHOOK_DEADLINE_MS = 1500;
 
 function version(): string {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   return manifest.version;
 }
 
+const notice = (text: string): void => console.error(`domveil: ${text}`);
+
 function run(options: CliOptions): void {
   const session = randomUUID();
   const audit = openAuditLog(options.auditLog, session);
-  const { auditLog, sensitiveOrigins, trustedOrigins } = options;
-  const config: InitPageConfig = { auditLog, session, sensitiveOrigins, trustedOrigins };
+  const { auditLog, preset, policy, policyPath } = options;
+  const { mode, sensitiveOrigins, trustedOrigins, blockedOrigins } = policy;
 
-  const [command, ...prefix] = options.server ? [process.execPath, options.server] : ['npx', '-y', '@playwright/mcp@latest'];
-  const child = spawn(
-    command!,
-    [
-      ...prefix,
-      `--init-script=${initScriptPath}`,
-      `--init-page=${fileURLToPath(new URL('./init-page.js', import.meta.url))}`,
-      ...options.passthrough,
-      // Last, so it wins: the proxy must be able to find snapshot files to scrub them.
-      '--file-paths=absolute',
-    ],
-    { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, [CONFIG_VARIABLE]: JSON.stringify(config) } },
-  );
+  const webhook = policy.webhook && createWebhook(policy.webhook);
+  const follower = webhook && followLog(auditLog, session, webhook.push);
+
+  if (policyPath) notice(`policy: ${policyPath}`);
+  if (mode === 'audit') notice('audit mode: threats are logged, not blocked');
+  if (preset !== 'playwright' && sensitiveOrigins.length === 0) {
+    notice(`with ${preset} servers only sensitiveOrigins can taint a session, and none are set, so only blockedOrigins restrict where data can go`);
+  }
+
+  // Playwright gets the wall inside the browser server instead, where cookies and redirects are visible.
+  const wall = preset === 'playwright' ? undefined : createTaintWall(policy);
+  const egress = wall && {
+    wall,
+    guard: createUrlGuard({
+      wall,
+      onTaint: (origin) => audit('origin-tainted', { origin }),
+      blockCode: !options.allowUnsafeTools && !policy.allowedUnsafeTools.includes('evaluate_script'),
+    }),
+  };
+
+  const [command, ...args] = upstreamCommand(options, {
+    initScript: initScriptPath,
+    initPage: fileURLToPath(new URL('./init-page.js', import.meta.url)),
+  });
+  const config: InitPageConfig = { auditLog, session, mode, sensitiveOrigins, trustedOrigins, blockedOrigins };
+  const child = spawn(command!, args, {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: preset === 'playwright' ? { ...process.env, [CONFIG_VARIABLE]: JSON.stringify(config) } : process.env,
+  });
 
   const filter = createFilter({
     audit,
     allowUnsafeTools: options.allowUnsafeTools,
+    policy,
+    ...(egress ? { egress } : {}),
     toClient: (line) => process.stdout.write(`${line}\n`),
     toServer: (line) => child.stdin.write(`${line}\n`),
   });
   onLine(process.stdin, filter.fromClient);
   onLine(child.stdout, filter.fromServer);
-  audit('start', { unsafeTools: options.allowUnsafeTools, sensitiveOrigins, trustedOrigins });
+  audit('start', { preset, mode, unsafeTools: options.allowUnsafeTools, sensitiveOrigins, trustedOrigins, ...(policyPath ? { policy: policyPath } : {}) });
 
   // Upstream closes its browser and exits once its stdin ends.
   const stop = (): void => {
@@ -73,22 +85,37 @@ function run(options: CliOptions): void {
     if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_WRITE_AFTER_END') throw error;
   });
   child.on('error', (error) => {
-    console.error(`domveil: cannot start ${command}: ${error.message}`);
+    notice(`cannot start ${command}: ${error.message}`);
     process.exitCode = 1;
   });
   child.on('close', (code, signal) => {
     audit('stop', { code, signal });
     process.stdin.destroy();
     process.exitCode ||= code ?? 1;
+    follower?.stop();
+    void webhook?.close(WEBHOOK_DEADLINE_MS).then(({ sent, failed, dropped }) => {
+      if (failed + dropped > 0) audit('webhook-failed', { sent, failed, dropped });
+    });
   });
 }
 
-try {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) console.log(USAGE);
-  else if (args.includes('--version')) console.log(version());
-  else run(parseOptions(args, process.env));
-} catch (error) {
-  console.error(`domveil: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
+function init(args: readonly string[]): void {
+  const unknown = args.find((arg) => arg !== '--force');
+  if (unknown !== undefined) throw new Error(`unknown option: ${unknown}; usage: domveil init [--force]`);
+  console.log(`wrote ${writeStarterPolicy(process.cwd(), args.includes('--force'))}`);
 }
+
+async function main(args: readonly string[]): Promise<void> {
+  // Anything after "--" belongs to the wrapped server.
+  const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  if (own.includes('--help') || own.includes('-h')) console.log(USAGE);
+  else if (own.includes('--version')) console.log(version());
+  else if (own[0] === 'init') init(own.slice(1));
+  else if (own[0] === 'report') await printReport(parseReportArgs(own.slice(1)));
+  else run(parseOptions(args, process.env));
+}
+
+main(process.argv.slice(2)).catch((error: unknown) => {
+  notice(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});

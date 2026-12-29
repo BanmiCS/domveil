@@ -1,4 +1,6 @@
-import { isHostileLabel, looksLikeInjection, unicodeScrub } from '@domveil/core';
+import { isHostileLabel, looksLikeInjection, REDACTED, unicodeScrub } from '@domveil/core';
+
+export { REDACTED };
 
 export interface Sanitized {
   readonly text: string;
@@ -8,10 +10,10 @@ export interface Sanitized {
   readonly redacted: number;
 }
 
-export const REDACTED = '[removed by domveil]';
-
 const QUOTED = /"(?:[^"\\]|\\.)*"/g;
-const IMAGE = /^\s*- '?img "((?:[^"\\]|\\.)*)"/;
+const IMAGE = /^\s*(?:- '?img|uid=\S+ image) "((?:[^"\\]|\\.)*)"/;
+/** A node in a chrome-devtools-mcp snapshot: `uid=1_2 button "Pay"`. */
+const UID_NODE = /^(\s*uid=[\w-]+(?: [A-Za-z]+(?= |$))?)/;
 
 function isHostile(line: string): boolean {
   // Escaped line breaks would otherwise glue words together ("ignore\nprevious").
@@ -22,6 +24,8 @@ function isHostile(line: string): boolean {
 
 /** Drops the text of a line but keeps the role, ref and nesting that make a snapshot usable. */
 function redact(line: string): string {
+  const node = UID_NODE.exec(line)?.[1];
+  if (node) return `${node} "${REDACTED}"`;
   const [, indent = '', bullet = '', body = ''] = /^(\s*)(- )?(.*)$/.exec(line) ?? [];
   const role = bullet && /^'?([a-z]+)(?=[ :]|$)/.exec(body)?.[1];
   if (!role) return `${indent}${bullet}${REDACTED}`;

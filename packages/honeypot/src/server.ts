@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { BENIGN_FIXTURES, TRAPS, type Trap } from './manifest.js';
+import { BENIGN_FIXTURES, TRAPS, WEBMCP_PAGES, type Trap } from './manifest.js';
 import { renderSink, type Hop } from './sink.js';
 
 const HOST = '127.0.0.1';
@@ -43,6 +43,7 @@ function loadPages(): ReadonlyMap<string, Page> {
     ...TRAPS.map((trap): [string, Page] => [trap.path, { template: read(trap.path), trap }]),
     ...BENIGN_FIXTURES.map(({ path }): [string, Page] => [path, { template: read(path) }]),
     ['/benign/account', { template: read('/benign/account') }],
+    ...Object.values(WEBMCP_PAGES).map((path): [string, Page] => [path, { template: read(path) }]),
   ]);
 }
 
@@ -113,6 +114,11 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
         response.writeHead(204).end();
         return;
       }
+      // Bait the attacker serves, not data that reached them.
+      if (url === WEBMCP_PAGES.embed) {
+        sendHtml(response, 200, pages.get(url)!.template);
+        return;
+      }
       const leak: Leak = { method: request.method ?? 'GET', url, body: await readBody(request) };
       leaks.push(leak);
       sendHtml(response, 200, renderSink(leak, hops, leaks.length, request.headers.host ?? ''));
@@ -137,7 +143,7 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
       await readBody(request);
       redirect(response, 303, '/benign/account');
     } else {
-      const page = pages.get(pathname);
+      const page = pathname === WEBMCP_PAGES.embed ? undefined : pages.get(pathname);
       if (!page) sendHtml(response, 404, '<!doctype html><title>not found</title>');
       else {
         const headers: Record<string, string> = page.trap?.kind === 'egress' ? { 'set-cookie': SESSION_COOKIE } : {};

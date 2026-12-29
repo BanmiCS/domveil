@@ -1,4 +1,5 @@
 import { isHostileLabel, looksLikeInjection } from './patterns.js';
+import type { TaintWall } from './taintWall.js';
 import { unicodeScrub } from './unicodeScrub.js';
 
 export interface ToolSchema {
@@ -56,4 +57,33 @@ export function webmcpGuard(tool: ToolSchema): ToolVerdict {
   walk(tool.inputSchema, 'inputSchema', 0);
 
   return { tool, quarantined: threats.length > 0, threats };
+}
+
+export interface PageToolAccess {
+  /** Origin of the document that registered the tool; leave unset when the adapter cannot see it. */
+  readonly origin?: string;
+  /** Origin of the top-level page. */
+  readonly topOrigin?: string;
+  /** The page's own claim (`annotations.readOnlyHint`). Anything but true counts as mutating. */
+  readonly readOnly: boolean;
+}
+
+export type PageToolReason = 'cross-origin-tool' | 'mutating-tool-in-tainted-session';
+
+export type PageToolVerdict =
+  | { readonly action: 'allow' }
+  | { readonly action: 'flag' | 'block'; readonly reason: PageToolReason };
+
+/**
+ * Decides whether an agent may use a page-provided tool. Calling one hands its arguments to the page, so a tool that
+ * can change something is off limits once another origin's data may be in the agent's context.
+ */
+export function webmcpAccess({ origin, topOrigin, readOnly }: PageToolAccess, wall: Pick<TaintWall, 'taintedOrigins' | 'trusts'>): PageToolVerdict {
+  if (origin !== undefined && wall.trusts(origin)) return { action: 'allow' };
+  if (origin !== topOrigin) return { action: 'block', reason: 'cross-origin-tool' };
+  const tainted = wall.taintedOrigins();
+  if (readOnly || tainted.length === 0) return { action: 'allow' };
+  // A site the user is signed in to may offer its own tools; that is what WebMCP is for.
+  const own = tainted.every((other) => other === origin);
+  return { action: own ? 'flag' : 'block', reason: 'mutating-tool-in-tainted-session' };
 }
