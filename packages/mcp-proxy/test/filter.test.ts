@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFilter, type Filter } from '../src/filter.js';
 import { REDACTED } from '../src/sanitize.js';
 
@@ -155,5 +155,30 @@ describe('results', () => {
     expect(readFileSync(fresh, 'utf8')).toBe(`- text "${REDACTED}"`);
     expect(readFileSync(old, 'utf8')).toBe(HOSTILE);
     expect(events.filter(({ event }) => event === 'snapshot-file-skipped')).toHaveLength(2);
+  });
+
+  it('accepts a file stamped by a clock that runs one kernel tick behind, but nothing older', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'domveil-filter-'));
+    const startedAt = Date.now();
+    const write = (name: string, age: number): string => {
+      const path = join(directory, name);
+      writeFileSync(path, HOSTILE);
+      utimesSync(path, new Date(startedAt - age), new Date(startedAt - age));
+      return path;
+    };
+    const ticked = write('ticked.yml', 10);
+    const older = write('older.yml', 11);
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      call('browser_click');
+    } finally {
+      clock.mockRestore();
+    }
+    reply(1, text(`- [Snapshot](${ticked})\n- [Snapshot](${older})`));
+
+    expect(readFileSync(ticked, 'utf8')).toBe(REDACTED);
+    expect(readFileSync(older, 'utf8')).toBe(HOSTILE);
+    expect(events.filter(({ event }) => event === 'snapshot-file-skipped')).toHaveLength(1);
   });
 });

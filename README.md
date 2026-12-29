@@ -16,7 +16,6 @@ Needs Node 20.19+ and Google Chrome (the upstream default browser). Add this to 
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall.
 
-> **0.1.0 is not on npm yet**, so `npx -y domveil` only works once it is published. Until then, run it from source with pnpm: `pnpm install && pnpm build`, then `"command": "node", "args": ["/absolute/path/to/packages/mcp-proxy/dist/cli.js"]`.
 
 ## Options
 

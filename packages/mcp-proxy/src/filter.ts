@@ -35,6 +35,11 @@ export const UNSAFE_TOOLS: ReadonlySet<string> = new Set(['browser_run_code_unsa
 const PAGE_TOOL_PREFIX = 'webmcp_';
 /** Calls a page-provided tool by its original name. */
 const PAGE_TOOL_CALLER = 'browser_webmcp_call';
+/**
+ * Linux stamps files from a clock that only advances on a kernel tick, so a file can look older than a call
+ * that `Date.now()` timed just before it. This is the longest usual tick (100 Hz).
+ */
+const FILE_CLOCK_LAG_MS = 10;
 const SNAPSHOT_LINK = /^- \[Snapshot\]\((.+)\)$/gm;
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -109,7 +114,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     /** Page text can forge a snapshot link, so only a regular file written during this call is rewritten. */
     const cleanFile = (path: string): void => {
       const stats = lstatSync(path, { throwIfNoEntry: false });
-      if (!call || !stats?.isFile() || stats.mtimeMs < call.startedAt) {
+      if (!call || !stats?.isFile() || stats.mtimeMs < call.startedAt - FILE_CLOCK_LAG_MS) {
         audit('snapshot-file-skipped', { tool: call?.tool });
         return;
       }
