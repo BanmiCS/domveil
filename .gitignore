@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+test-results/
+playwright-report/
+.tmp-trash/
+.autopilot-logs/
+.autopilot-backups/
+.env
+.env.*
+.DS_Store
