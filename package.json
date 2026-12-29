@@ -12,7 +12,8 @@
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.json",
     "test": "pnpm test:unit && pnpm test:attacks",
     "test:unit": "vitest run",
-    "test:attacks": "pnpm build && playwright test"
+    "test:attacks": "pnpm build && playwright test",
+    "demo": "pnpm build && node scripts/record-demo.ts"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
