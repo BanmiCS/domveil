@@ -7,6 +7,9 @@
   "engines": {
     "node": ">=20.19.0"
   },
+  "bin": {
+    "veil-mcp": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "veil-source": "./src/index.ts",

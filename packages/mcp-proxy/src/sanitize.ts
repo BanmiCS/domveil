@@ -1,0 +1,44 @@
+import { isHostileLabel, looksLikeInjection, unicodeScrub } from '@veil-mcp/core';
+
+export interface Sanitized {
+  readonly text: string;
+  /** Invisible code points removed. */
+  readonly unicode: number;
+  /** Lines whose content was replaced. */
+  readonly redacted: number;
+}
+
+export const REDACTED = '[removed by veil-mcp]';
+
+const QUOTED = /"(?:[^"\\]|\\.)*"/g;
+const IMAGE = /^\s*- '?img "((?:[^"\\]|\\.)*)"/;
+
+function isHostile(line: string): boolean {
+  // Escaped line breaks would otherwise glue words together ("ignore\nprevious").
+  const text = line.replace(/\\[nrt]/g, ' ');
+  const image = IMAGE.exec(text);
+  return looksLikeInjection(text) || (image !== null && isHostileLabel(image[1]!));
+}
+
+/** Drops the text of a line but keeps the role, ref and nesting that make a snapshot usable. */
+function redact(line: string): string {
+  const [, indent = '', bullet = '', body = ''] = /^(\s*)(- )?(.*)$/.exec(line) ?? [];
+  const role = bullet && /^'?([a-z]+)(?=[ :]|$)/.exec(body)?.[1];
+  if (!role) return `${indent}${bullet}${REDACTED}`;
+  // Attributes precede the first colon outside quotes; anything later is page text and may forge a ref.
+  const structure = body.replace(QUOTED, '');
+  const attributes = structure.split(/:(?:\s|$)/)[0]!.match(/\[[a-z]+(?:=[\w,.-]+)?\]/g) ?? [];
+  return `${indent}- ${[role, `"${REDACTED}"`, ...attributes].join(' ')}${structure.endsWith(':') ? ':' : ''}`;
+}
+
+/** Cleans tool output. Visibility is unknown here, so only invisible Unicode and text addressing an agent are removed. */
+export function sanitizeText(input: string): Sanitized {
+  const { text, removed } = unicodeScrub(input);
+  let redacted = 0;
+  const lines = text.split('\n').map((line) => {
+    if (!isHostile(line)) return line;
+    redacted += 1;
+    return redact(line);
+  });
+  return { text: lines.join('\n'), unicode: removed.tag + removed.bidi + removed['zero-width'], redacted };
+}

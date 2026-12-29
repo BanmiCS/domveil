@@ -1,5 +1,5 @@
 import type { EgressBlock, EgressRequest, TaintWall } from '@veil-mcp/core';
-import type { BrowserContext, Frame, Page, Request } from 'playwright-core';
+import type { Browser, BrowserContext, CDPSession, Frame, Page, Request } from 'playwright-core';
 
 /** Omits the URL, which may contain the secret that was stopped. */
 export interface BlockedEgress extends EgressBlock {
@@ -24,28 +24,41 @@ function frameOf(request: Request): Frame | undefined {
   }
 }
 
-/**
- * Applies the taint wall to everything the context sends. Expects a browser with one guarded context,
- * because redirects are intercepted browser-wide.
- */
-export async function installEgressWall(
-  context: BrowserContext,
-  wall: TaintWall,
-  onBlock: (blocked: BlockedEgress) => void = () => {},
-): Promise<void> {
-  const browser = context.browser();
-  if (!browser) throw new Error('the egress wall needs a browser launched by Playwright to intercept redirects');
+type OnBlock = (blocked: BlockedEgress) => void;
 
-  let closed = false;
-  const ignoreAfterClose = (error: unknown): void => {
-    if (!closed) throw error;
-  };
-
-  const allows = (request: EgressRequest): boolean => {
+function createGate(wall: TaintWall, onBlock: OnBlock): (request: EgressRequest) => boolean {
+  return (request) => {
     const verdict = wall.check(request);
     if (verdict.action === 'allow') return true;
     onBlock({ ...verdict, method: request.method });
     return false;
+  };
+}
+
+/**
+ * Applies the taint wall to everything the context sends. Expects a browser with one guarded context,
+ * because redirects are intercepted browser-wide.
+ */
+export async function installEgressWall(context: BrowserContext, wall: TaintWall, onBlock: OnBlock = () => {}): Promise<void> {
+  const browser = context.browser();
+  if (!browser) throw new Error('the egress wall needs a browser launched by Playwright to intercept redirects');
+  await guardContext(context, wall, onBlock);
+  const cdp = await guardRedirects(browser, wall, onBlock);
+  context.on('close', () => {
+    // Fails when the browser itself is gone, along with the session.
+    cdp.detach().catch(() => {});
+  });
+}
+
+/** Judges the first request of every chain. Redirect hops also need `guardRedirects`. */
+export async function guardContext(context: BrowserContext, wall: TaintWall, onBlock: OnBlock): Promise<void> {
+  const allows = createGate(wall, onBlock);
+  let closed = false;
+  context.on('close', () => {
+    closed = true;
+  });
+  const ignoreAfterClose = (error: unknown): void => {
+    if (!closed) throw error;
   };
 
   // --- Taint: a top-level page is authenticated if its origin holds a script-hidden cookie or it sends credentials ---
@@ -70,7 +83,7 @@ export async function installEgressWall(
   context.pages().forEach(watch);
   context.on('page', watch);
 
-  // --- First request of every chain. Context-level, because page.route() misses a popup's first request ---
+  // --- Requests. Context-level, because page.route() misses a popup's first request ---
 
   await context.route('**/*', async (route, request) => {
     const worker = request.serviceWorker();
@@ -103,9 +116,11 @@ export async function installEgressWall(
       else void socket.close();
     });
   });
+}
 
-  // --- Redirect hops. Playwright never routes these, so they are paused over CDP ---
-
+/** Judges redirect hops in every context of the browser. Playwright never routes these, so they are paused over CDP. */
+export async function guardRedirects(browser: Browser, wall: TaintWall, onBlock: OnBlock): Promise<CDPSession> {
+  const allows = createGate(wall, onBlock);
   const cdp = await browser.newBrowserCDPSession();
   const chains = new Map<string, readonly string[]>();
   cdp.on('Fetch.requestPaused', ({ requestId, redirectedRequestId, request, resourceType }) => {
@@ -136,10 +151,5 @@ export async function installEgressWall(
     decision.catch(() => {});
   });
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-
-  context.on('close', () => {
-    closed = true;
-    // Fails when the browser itself is gone, along with the session.
-    cdp.detach().catch(() => {});
-  });
+  return cdp;
 }
