@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Veil</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <span class="brand">VEIL</span>
+  <span id="origin" class="mono"></span>
+</header>
+<main aria-live="polite">
+  <div id="count" class="mono"></div>
+  <div id="summary"></div>
+  <div id="latency" class="mono"></div>
+</main>
+<ul id="reasons"></ul>
+<div id="taint" hidden>
+  <span id="taint-label"></span>
+  <span id="taint-origins" class="mono"></span>
+</div>
+<label class="toggle">
+  <span>Protect this site</span>
+  <input id="enabled" type="checkbox" role="switch">
+</label>
+<script src="popup.js" type="module"></script>
+</body>
+</html>

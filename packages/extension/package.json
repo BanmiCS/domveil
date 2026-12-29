@@ -7,24 +7,15 @@
   "engines": {
     "node": ">=20.19.0"
   },
-  "exports": {
-    ".": {
-      "veil-source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
-  },
-  "files": [
-    "dist"
-  ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json --noEmit && node build.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@veil-mcp/core": "workspace:*"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.10"
+    "@types/chrome": "0.3.10",
+    "vite": "8.4.6"
   }
 }
