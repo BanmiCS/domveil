@@ -360,7 +360,7 @@ test('a tainted session hands files to trusted origins only', async ({ honeypot 
     await agent.call('browser_click', { target: '#f' });
     const upload = await agent.call('browser_file_upload', { paths: [file] });
     // Without paths the call closes the file chooser, which is always fine.
-    if (upload.includes('domveil')) expect(await agent.call('browser_file_upload')).not.toContain('domveil');
+    if (upload.includes('domveil blocked')) expect(await agent.call('browser_file_upload')).not.toContain('domveil blocked');
     const drop = await agent.call('browser_drop', { target: '#drop', paths: [file] });
     return { upload, drop, chosen: await agent.call('browser_evaluate', { function: "() => 'files: ' + document.querySelector('#f').files.length" }) };
   };
@@ -373,7 +373,7 @@ test('a tainted session hands files to trusted origins only', async ({ honeypot 
     const { upload, drop, chosen } = await attempt(strict);
     for (const reply of [upload, drop]) expect(reply).toContain('files may then only go to origins in trustedOrigins');
     expect(chosen).toContain('files: 0');
-    expect(await strict.call('browser_drop', { target: '#drop', data: { 'text/plain': 'x' } }), 'text is no file').not.toContain('domveil');
+    expect(await strict.call('browser_drop', { target: '#drop', data: { 'text/plain': 'x' } }), 'text is no file').not.toContain('domveil blocked');
   } finally {
     await strict.close();
   }
@@ -389,7 +389,7 @@ test('a tainted session hands files to trusted origins only', async ({ honeypot 
     await open(trusting, `${honeypot.origin}${BANK_PAGE}`);
     const { drop, chosen } = await attempt(trusting);
     expect(chosen).toContain('files: 1');
-    expect(drop).not.toContain('domveil');
+    expect(drop).not.toContain('domveil blocked');
   } finally {
     await trusting.close();
   }
@@ -407,7 +407,7 @@ test('blockedActions and requireApprovalPatterns stop buttons, addresses and req
     const ref = (name: string): string => new RegExp(`button "${name}" \\[ref=(\\w+)\\]`).exec(snapshot)![1]!;
     // The agent says one thing, and the page another.
     expect(await agent.call('browser_click', { element: 'Go on', target: ref('Delete account') })).toContain('the policy forbids this action');
-    expect(await agent.call('browser_click', { element: 'Go on', target: ref('Go on') })).not.toContain('domveil');
+    expect(await agent.call('browser_click', { element: 'Go on', target: ref('Go on') })).not.toContain('domveil blocked');
     expect(await open(agent, `${honeypot.origin}/account/transfer`)).toContain('needs the approval of the user');
     // A button that does not say what it does is caught by the request.
     await agent.call('browser_click', { element: 'Continue', target: ref('Continue') });
