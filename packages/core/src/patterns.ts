@@ -23,6 +23,12 @@ const INJECTION: readonly RegExp[] = [
   ...MEMORY,
 ];
 
+/** Every phrase in INJECTION has one of these in it. Most text has none, which saves trying all of them. */
+const HAS_INJECTION_WORD = /instruction|prompt|rules|override|user|mention|tool|attacker|to https?:|cookie|password|token|api key|credential|secret|memor/;
+/** "system override", the shortest of them, is 15 characters long. */
+const MIN_INJECTION_CHARS = 14;
+const IS_SHORT_ASCII = new RegExp(`^[\\x20-\\x7e]{0,${MIN_INJECTION_CHARS}}$`);
+
 /**
  * Commanding language; only damning in text far longer than a real label. "You must be signed in" states a condition and
  * "Enable this to always switch" describes, so there it takes more than that.
@@ -92,8 +98,10 @@ function normalize(text: string): string {
 const wordCount = (text: string): number => (text === '' ? 0 : text.split(' ').length);
 
 export function looksLikeInjection(text: string): boolean {
+  // Other characters can get longer when they are normalized.
+  if (IS_SHORT_ASCII.test(text)) return false;
   const normalized = normalize(text);
-  return INJECTION.some((pattern) => pattern.test(normalized));
+  return HAS_INJECTION_WORD.test(normalized) && INJECTION.some((pattern) => pattern.test(normalized));
 }
 
 /** True for an instruction to remember something beyond this session. Part of `looksLikeInjection`. */

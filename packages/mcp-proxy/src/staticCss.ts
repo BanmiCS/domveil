@@ -10,10 +10,10 @@ type Node = Tree.Node;
 
 export type Pseudo = '' | 'before' | 'after';
 
-/** A value and where it stands in its style sheet. */
+/** A value and where it stands in its style sheet, which is counted from 0. */
 export interface Declared {
   readonly value: string;
-  readonly source?: { readonly sheet: Element; readonly start: number; readonly end: number };
+  readonly source?: { readonly sheet: number; readonly start: number; readonly end: number };
 }
 export type Styles = ReadonlyMap<string, Declared>;
 
@@ -332,13 +332,18 @@ interface Applied {
   readonly rank: readonly number[];
 }
 
+/** A declaration with everything about it that is the same for each element it applies to. */
+interface Ranked extends Applied {
+  readonly name: string;
+}
+
 interface CompiledRule {
+  /** Tells it from every other one. */
+  readonly id: number;
   readonly matches: (element: Element) => boolean;
-  readonly pseudo: Pseudo;
-  readonly specificity: Specificity;
-  readonly order: number;
-  readonly rule: RawRule;
-  readonly sheet: Element;
+  /** Its selector is a single class or id, so whatever has that matches. */
+  readonly isPlain: boolean;
+  readonly declarations: readonly Ranked[];
 }
 
 const outranks = (a: readonly number[], b: readonly number[]): boolean => {
@@ -346,8 +351,13 @@ const outranks = (a: readonly number[], b: readonly number[]): boolean => {
   return at === -1 || a[at]! > b[at]!;
 };
 
+type Hints = readonly (readonly [string, string])[];
+const NO_HINTS: Hints = [];
+const HINTING = new Set(['body', 'font', 'iframe', 'img', 'table', 'tr', 'td', 'th']);
+
 /** Attributes that say the same as a style, and lose to every rule. */
-function hintsOf(element: Element): readonly (readonly [string, string])[] {
+function hintsOf(element: Element): Hints {
+  if (!HINTING.has(element.tagName) && element.namespaceURI !== 'http://www.w3.org/2000/svg') return NO_HINTS;
   const of = (name: string, property = name): readonly (readonly [string, string])[] => {
     const value = attribute(element, name);
     return value === undefined ? [] : [[property, value]];
@@ -377,124 +387,227 @@ function hintsOf(element: Element): readonly (readonly [string, string])[] {
 export interface Cascade {
   /** Some styles come from a file that is not there. */
   readonly isPartial: boolean;
-  /** `inherited` are the custom properties of the parent. */
+  /** Elements that look the same by their own styles may share one map. */
   stylesOf(element: Element, pseudo?: Pseudo): Styles;
 }
 
 const MAX_VARIABLE_DEPTH = 16;
 
 /** Fills in `var()`. Null if there is nothing to fill in, which makes the declaration invalid. */
-function resolve(value: string, variables: ReadonlyMap<string, string>, depth = 0): string | null {
+function resolve(value: string, variables: Variables, depth = 0): string | null {
   const at = value.search(/\bvar\(/i);
   if (at === -1) return value;
   const end = skip(value, at + 3);
   const [name = '', ...fallback] = value.slice(at + 4, end - 1).split(',');
-  const found = variables.get(name.trim()) ?? (fallback.length > 0 ? fallback.join(',').trim() : undefined);
+  const found = lookUp(variables, name.trim()) ?? (fallback.length > 0 ? fallback.join(',').trim() : undefined);
   if (found === undefined || depth >= MAX_VARIABLE_DEPTH || value.length > MAX_SELECTOR_CHARS) return null;
   return resolve(`${value.slice(0, at)}${found}${value.slice(end)}`, variables, depth + 1);
 }
 
-export function createCascade(sheets: readonly Element[], hasLinks: boolean, viewport: Viewport): Cascade {
-  const buckets = new Map<string, CompiledRule[]>();
-  let isPartial = hasLinks;
-  let order = 0;
-  for (const sheet of sheets) {
-    if (!mediaMatches(attribute(sheet, 'media') ?? '', viewport)) continue;
-    const { rules, imports } = parseSheet(textOf(sheet), viewport);
-    isPartial ||= imports;
-    for (const rule of rules) {
-      order += 1;
-      if (!rule.declarations.some(({ name }) => RELEVANT.has(name) || Object.hasOwn(LONGHANDS, name) || name.startsWith('--'))) continue;
-      let selectors: Selector[][];
-      try {
-        selectors = parseSelector(rule.selector);
-      } catch {
-        // Browsers drop such a rule as well.
-        continue;
-      }
-      for (const tokens of selectors) {
-        const last = tokens.at(-1);
-        const name = last && 'name' in last && (last.type === 'pseudo-element' || last.type === 'pseudo') ? last.name : '';
-        const pseudo: Pseudo = name === 'before' || name === 'after' ? name : '';
-        if (last?.type === 'pseudo-element' && pseudo === '') continue;
-        const host = pseudo === '' ? tokens : tokens.slice(0, -1);
-        const subject = host.length === 0 || !['attribute', 'pseudo', 'universal', 'tag'].includes(host.at(-1)!.type) ? [...host, { type: 'universal', namespace: null } as Selector] : host;
-        const matches = matcherOf([subject]);
-        if (!matches) continue;
-        const key = keyOf(subject);
-        const bucket = buckets.get(key) ?? [];
-        bucket.push({ matches, pseudo, specificity: specificityOf(tokens), order, rule, sheet });
-        buckets.set(key, bucket);
-      }
+/** Declarations as they compete with others, with shorthands taken apart. */
+function rankAll(declarations: readonly RawDeclaration[], rankFor: (declaration: RawDeclaration, index: number) => readonly number[], sheet?: number): readonly Ranked[] {
+  return declarations.flatMap((declaration, index): Ranked[] => {
+    const { name, value, start, end } = declaration;
+    const isShorthand = Object.hasOwn(LONGHANDS, name);
+    if (!isShorthand && !RELEVANT.has(name) && !name.startsWith('--')) return [];
+    const rank = rankFor(declaration, index);
+    const source = sheet !== undefined ? { source: { sheet, start, end } } : {};
+    // With a variable in it, a shorthand can only be taken apart once that is known.
+    const parts = isShorthand && !/\bvar\(/i.test(value) ? LONGHANDS[name]!(value) : [];
+    return [{ name, declared: { value, ...source }, rank }, ...parts.map(([longhand, part]) => ({ name: longhand, declared: { value: part, ...source }, rank }))];
+  });
+}
+
+/** An inline style beats every sheet. Layers lose to the rest, but win among important declarations. */
+const rankOf = ({ important }: RawDeclaration, isInline: boolean, isLayered: boolean, specificity: Specificity, at: number): readonly number[] => [important ? 1 : 0, isInline ? 1 : 0, isLayered === important ? 1 : 0, ...specificity, at];
+
+/** Of an element that nothing styles. */
+export const NO_STYLES_AT_ALL: Styles = new Map();
+
+/** Large pages have hundreds of custom properties, so an element that sets one only notes that one. */
+interface Variables {
+  readonly own: ReadonlyMap<string, string>;
+  readonly around: Variables | null;
+  readonly depth: number;
+}
+const NO_VARIABLES: Variables = { own: new Map(), around: null, depth: 0 };
+/** With more layers than this, looking something up would take longer than a copy. */
+const MAX_LAYERS = 8;
+
+function layer(own: ReadonlyMap<string, string>, around: Variables): Variables {
+  if (around.depth < MAX_LAYERS) return { own, around, depth: around.depth + 1 };
+  const layers: ReadonlyMap<string, string>[] = [own];
+  for (let current: Variables | null = around; current; current = current.around) layers.unshift(current.own);
+  return { own: new Map(layers.flatMap((each) => [...each])), around: null, depth: 0 };
+}
+
+function lookUp(variables: Variables, name: string): string | undefined {
+  for (let current: Variables | null = variables; current; current = current.around) {
+    const value = current.own.get(name);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+interface Computed {
+  readonly styles: Styles;
+  readonly variables: Variables;
+}
+
+/** A style sheet that has been read, which is the same for every page that has it in the same place. */
+interface ReadSheet {
+  readonly rules: readonly { readonly pseudo: Pseudo; readonly key: string; readonly rule: CompiledRule }[];
+  readonly imports: boolean;
+}
+/** What was read before, by place and content. Only good for one viewport. */
+export type KnownSheets = Map<string, ReadSheet>;
+
+/** More rules than fit into one sheet, so that every rule of a later one comes later. */
+const SHEET_SPAN = 2 ** 32;
+
+function readSheet(css: string, place: number, viewport: Viewport): ReadSheet {
+  const { rules, imports } = parseSheet(css, viewport);
+  const found: ReadSheet['rules'][number][] = [];
+  rules.forEach((rule, order) => {
+    if (!rule.declarations.some(({ name }) => RELEVANT.has(name) || Object.hasOwn(LONGHANDS, name) || name.startsWith('--'))) return;
+    let selectors: Selector[][];
+    try {
+      selectors = parseSelector(rule.selector);
+    } catch {
+      // Browsers drop such a rule as well.
+      return;
     }
+    for (const tokens of selectors) {
+      const last = tokens.at(-1);
+      const name = last && 'name' in last && (last.type === 'pseudo-element' || last.type === 'pseudo') ? last.name : '';
+      const pseudo: Pseudo = name === 'before' || name === 'after' ? name : '';
+      if (last?.type === 'pseudo-element' && pseudo === '') continue;
+      const host = pseudo === '' ? tokens : tokens.slice(0, -1);
+      const subject = host.length === 0 || !['attribute', 'pseudo', 'universal', 'tag'].includes(host.at(-1)!.type) ? [...host, { type: 'universal', namespace: null } as Selector] : host;
+      const matches = matcherOf([subject]);
+      if (!matches) continue;
+      const at = place * SHEET_SPAN + order;
+      const specificity = specificityOf(tokens);
+      const declarations = rankAll(rule.declarations, (declaration, index) => rankOf(declaration, false, rule.isLayered, specificity, at + index / (rule.declarations.length + 1)), place);
+      const key = keyOf(subject);
+      const isPlain = subject.length === 1 && /^[.#]/.test(key);
+      found.push({ pseudo, key, rule: { id: place * SHEET_SPAN + found.length, matches, isPlain, declarations } });
+    }
+  });
+  return { rules: found, imports };
+}
+
+export function createCascade(sheets: readonly Element[], hasLinks: boolean, viewport: Viewport, known: KnownSheets = new Map()): Cascade {
+  const buckets: Readonly<Record<Pseudo, Map<string, CompiledRule[]>>> = { '': new Map(), before: new Map(), after: new Map() };
+  let isPartial = hasLinks;
+  sheets.forEach((sheet, place) => {
+    if (!mediaMatches(attribute(sheet, 'media') ?? '', viewport)) return;
+    const css = textOf(sheet);
+    const name = `${place} ${css}`;
+    let read = known.get(name);
+    if (!read) known.set(name, (read = readSheet(css, place, viewport)));
+    isPartial ||= read.imports;
+    for (const { pseudo, key, rule } of read.rules) {
+      const bucket = buckets[pseudo].get(key);
+      if (bucket) bucket.push(rule);
+      else buckets[pseudo].set(key, [rule]);
+    }
+  });
+
+  const computed: Readonly<Record<Pseudo, Map<Element, Computed>>> = { '': new Map(), before: new Map(), after: new Map() };
+
+  interface Candidates {
+    readonly rules: readonly CompiledRule[];
+    /** The same for equal lists. Unset if the element itself has to be asked. */
+    readonly name?: string;
+  }
+  const NOBODY: Candidates = { rules: [], name: '' };
+  const nameOf = (rules: readonly CompiledRule[]): string => rules.map(({ id }) => id).join();
+
+  /** Rows of a table and the like have the same names over and over. */
+  const candidates: Readonly<Record<Pseudo, Map<string, Candidates>>> = { '': new Map(), before: new Map(), after: new Map() };
+  function candidatesFor(element: Element, pseudo: Pseudo): Candidates {
+    const rules = buckets[pseudo];
+    if (rules.size === 0) return NOBODY;
+    let [id, classes] = ['', ''];
+    for (const { name, value } of element.attrs) {
+      if (name === 'class') classes = value;
+      else if (name === 'id' && rules.has(`#${value}`)) id = value;
+    }
+    const signature = `${element.tagName}\n${id}\n${classes}`;
+    let found = candidates[pseudo].get(signature);
+    if (!found) {
+      const keys = ['*', element.tagName.toLowerCase(), `#${id}`, ...classes.split(/\s+/).map((each) => `.${each}`)];
+      const all = [...new Set(keys.flatMap((key) => rules.get(key) ?? []))];
+      found = { rules: all, ...(all.every(({ isPlain }) => isPlain) ? { name: nameOf(all) } : {}) };
+      candidates[pseudo].set(signature, found);
+    }
+    return found;
   }
 
-  const variables = new Map<Element, ReadonlyMap<string, string>>();
-  const styles = new Map<Element, Partial<Record<Pseudo, Styles>>>();
+  /** Elements with the same declarations and the same variables around them look the same. */
+  const shared = new Map<Variables, Map<string, Computed>>();
 
-  function collect(element: Element, wanted: Pseudo): Map<string, Applied> {
+  function compute(element: Element, pseudo: Pseudo, around: Variables): Computed {
+    const candidate = candidatesFor(element, pseudo);
+    const rules = candidate.name === undefined ? candidate.rules.filter(({ isPlain, matches }) => isPlain || matches(element)) : candidate.rules;
+    const hints = pseudo === '' ? hintsOf(element) : NO_HINTS;
+    const inline = pseudo === '' ? attribute(element, 'style') : undefined;
+    if (rules.length === 0 && hints.length === 0 && inline === undefined) return { styles: NO_STYLES_AT_ALL, variables: around };
+
+    const signature = `${candidate.name ?? nameOf(rules)}|${hints.length === 0 ? '' : JSON.stringify(hints)}|${inline ?? ''}`;
+    let alike = shared.get(around);
+    if (!alike) shared.set(around, (alike = new Map()));
+    let result = alike.get(signature);
+    if (!result) alike.set(signature, (result = settle(collect(rules, hints, inline), around)));
+    return result;
+  }
+
+  /** What wins for each property, before variables are filled in. */
+  function collect(rules: readonly CompiledRule[], hints: Hints, inline: string | undefined): ReadonlyMap<string, Applied> {
     const applied = new Map<string, Applied>();
-    const apply = (name: string, declared: Declared, rank: readonly number[]): void => {
+    const apply = ({ name, declared, rank }: Ranked): void => {
       const before = applied.get(name);
       if (!before || outranks(rank, before.rank)) applied.set(name, { declared, rank });
     };
-    const applyAll = ({ name, value, important, start, end }: RawDeclaration, isLayered: boolean, specificity: Specificity, at: number, sheet?: Element): void => {
-      // An inline style beats every sheet. Layers lose to the rest, but win among important declarations.
-      const rank = [important ? 1 : 0, sheet ? 0 : 1, isLayered === important ? 1 : 0, ...specificity, at];
-      const source = sheet ? { source: { sheet, start, end } } : {};
-      if (Object.hasOwn(LONGHANDS, name)) {
-        apply(name, { value, ...source }, rank);
-        // With a variable in it, a shorthand can only be taken apart once that is known.
-        if (!/\bvar\(/i.test(value)) for (const [longhand, part] of LONGHANDS[name]!(value)) apply(longhand, { value: part, ...source }, rank);
-      } else if (RELEVANT.has(name) || name.startsWith('--')) apply(name, { value, ...source }, rank);
-    };
-
-    if (wanted === '') for (const [name, value] of hintsOf(element)) apply(name, { value }, [0, 0, -1]);
-    const keys = ['*', element.tagName.toLowerCase(), `#${attribute(element, 'id') ?? ''}`, ...(attribute(element, 'class') ?? '').split(/\s+/).map((name) => `.${name}`)];
-    for (const { matches, pseudo, specificity, order: at, rule, sheet } of new Set(keys.flatMap((key) => buckets.get(key) ?? []))) {
-      if (pseudo !== wanted || !matches(element)) continue;
-      rule.declarations.forEach((declaration, index) => applyAll(declaration, rule.isLayered, specificity, at + index / (rule.declarations.length + 1), sheet));
-    }
-    const inline = wanted === '' ? attribute(element, 'style') : undefined;
+    for (const [name, value] of hints) apply({ name, declared: { value }, rank: [0, 0, -1] });
+    for (const { declarations } of rules) declarations.forEach(apply);
     if (inline !== undefined) {
-      const { rules } = parseSheet(`*{${inline.replaceAll('}', ' ')}}`, viewport);
-      rules[0]?.declarations.forEach((declaration, index) => applyAll(declaration, false, [0, 0, 0], index));
+      const own = parseSheet(`*{${inline.replaceAll('}', ' ')}}`, viewport).rules[0]?.declarations ?? [];
+      rankAll(own, (declaration, index) => rankOf(declaration, true, false, [0, 0, 0], index)).forEach(apply);
     }
     return applied;
   }
 
-  function variablesOf(element: Element): ReadonlyMap<string, string> {
-    stylesOf(element);
-    return variables.get(element) ?? new Map();
-  }
-
-  function stylesOf(element: Element, pseudo: Pseudo = ''): Styles {
-    const known = styles.get(element)?.[pseudo];
-    if (known) return known;
-    const applied = collect(element, pseudo);
-    const parent = pseudo !== '' ? element : element.parentNode && isElement(element.parentNode) ? element.parentNode : null;
-    const own = new Map(parent ? variablesOf(parent) : []);
-    for (const [name, { declared }] of applied) if (name.startsWith('--')) own.set(name, declared.value);
-    if (pseudo === '') variables.set(element, own);
-
-    const result = new Map<string, Declared>();
+  function settle(applied: ReadonlyMap<string, Applied>, around: Variables): Computed {
+    const own = [...applied].filter(([name]) => name.startsWith('--'));
+    const variables = own.length === 0 ? around : layer(new Map(own.map(([name, { declared }]) => [name, declared.value])), around);
+    const styles = new Map<string, Declared>();
     const ranks = new Map<string, readonly number[]>();
     const set = (name: string, declared: Declared, rank: readonly number[]): void => {
       const before = ranks.get(name);
       if (before && !outranks(rank, before)) return;
-      result.set(name, declared);
+      styles.set(name, declared);
       ranks.set(name, rank);
     };
     for (const [name, { declared, rank }] of applied) {
       if (name.startsWith('--')) continue;
-      const value = resolve(declared.value, own);
+      const value = resolve(declared.value, variables);
       if (value === null) continue;
-      if (!Object.hasOwn(LONGHANDS, name)) set(name, { ...declared, value }, rank);
+      if (!Object.hasOwn(LONGHANDS, name)) set(name, value === declared.value ? declared : { ...declared, value }, rank);
       else if (value !== declared.value) for (const [longhand, part] of LONGHANDS[name]!(value)) set(longhand, { ...declared, value: part }, rank);
     }
-    styles.set(element, { ...styles.get(element), [pseudo]: result });
+    return { styles, variables };
+  }
+
+  function computedOf(element: Element, pseudo: Pseudo): Computed {
+    const known = computed[pseudo].get(element);
+    if (known) return known;
+    const parent = pseudo !== '' ? element : element.parentNode && isElement(element.parentNode) ? element.parentNode : null;
+    const result = compute(element, pseudo, parent ? computedOf(parent, '').variables : NO_VARIABLES);
+    computed[pseudo].set(element, result);
     return result;
   }
 
-  return { isPartial, stylesOf };
+  return { isPartial, stylesOf: (element, pseudo = '') => computedOf(element, pseudo).styles };
 }

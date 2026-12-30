@@ -15,7 +15,7 @@ import {
   isShortLabel,
   isSpokenText,
   LABEL_ATTRIBUTES,
-  looksLikeInjection,
+  looksLikeInjection as looksHostile,
   MAX_TINY_PX,
   MIN_CONTRAST,
   MIN_OPACITY,
@@ -31,7 +31,7 @@ import {
 } from '@domveil/core';
 import colorNames from 'color-name';
 import { parse, parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5';
-import { attribute, childrenOf, createCascade, isElement, matcherOf, textOf, toPx, type Cascade, type Element, type Styles } from './staticCss.js';
+import { attribute, childrenOf, createCascade, isElement, matcherOf, NO_STYLES_AT_ALL, textOf, toPx, type Cascade, type Element, type KnownSheets, type Styles } from './staticCss.js';
 import type { ScrubOptions, ScrubResult, Viewport } from './sdkTypes.js';
 import type { StrippedKind } from './stripped.js';
 
@@ -79,6 +79,9 @@ const MAX_DEPTH = 2000;
 const MAX_FRAMES = 5;
 /** Nobody moves something this far to slide it back in. */
 const FAR_PX = 1000;
+/** Attributes for the browser, where an address or a class name may look like anything. */
+const PLUMBING = new Set(['style', 'class', 'id', 'href', 'src', 'srcset', 'action', 'd']);
+const LABELS: ReadonlySet<string> = new Set(LABEL_ATTRIBUTES);
 const NOT_RENDERED = new Set(['head', 'template', 'noscript', 'datalist', 'noembed', 'noframes', 'object', 'audio', 'video', 'canvas', 'iframe']);
 const CODE = new Set(['script', 'style']);
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'em', 'font', 'i', 'kbd', 'label', 'mark', 'q', 's', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u']);
@@ -148,45 +151,109 @@ interface Page {
   readonly canvas: Rgba | null;
 }
 
-function lookAt(element: Element, around: Look, { cascade, viewport }: Page, styles = cascade.stylesOf(element), isPseudo = false): Look {
+/** What a set of styles says by itself. Many elements share one, so this is only worked out once for each. */
+interface Traits {
+  readonly fontSize?: string;
+  readonly visibility?: string;
+  readonly opacity: number;
+  readonly color?: string;
+  readonly fillColor?: string;
+  readonly hasImage: boolean;
+  readonly background: Rgba | null;
+  readonly isPainted: boolean;
+  readonly position: string;
+  readonly display: string;
+  readonly clips: boolean;
+  readonly isCut: boolean;
+  readonly isZeroScale: boolean;
+  readonly hasShadow: boolean;
+  /** Whether anything in there gives a size, or moves it somewhere else. */
+  readonly isSized: boolean;
+  readonly isMoved: boolean;
+}
+
+const traits = new WeakMap<Styles, Traits>();
+
+const SIZES = ['width', 'height', 'max-width', 'max-height'];
+const MOVES = ['left', 'top', 'right', 'bottom', 'text-indent', 'margin-left', 'margin-top', 'translate', 'transform'];
+
+function traitsOf(styles: Styles): Traits {
+  const known = traits.get(styles);
+  if (known) return known;
   const get = (name: string): string => styles.get(name)?.value.toLowerCase() ?? '';
   const inherits = (name: string): string | undefined => (['', 'inherit', 'unset'].includes(get(name)) ? undefined : styles.get(name)!.value);
-  const fontPx = fontSizeOf(inherits('font-size'), around.fontPx, viewport);
-  const length = (name: string): number | null => toPx(styles.get(name)?.value, fontPx, viewport);
-
-  const visibility = inherits('visibility')?.toLowerCase();
-  const isInvisible = visibility === undefined ? around.isInvisible : visibility !== 'visible';
+  const given = <K extends string>(key: K, value: string | undefined): Partial<Record<K, string>> => (value === undefined ? {} : ({ [key]: value } as Record<K, string>));
   const amount = get('opacity');
   const own = amount === '' ? 1 : Number.parseFloat(amount) / (amount.endsWith('%') ? 100 : 1);
-  const opacity = around.opacity * (Number.isNaN(own) ? 1 : own);
-
   const image = get('background-image');
-  const color = parseColor(get('background-color') || 'transparent');
-  const isPainted = color === null || color[3] > 0.5;
-  const background = image !== '' && image !== 'none' ? null : isPainted ? color : around.background;
-
+  const background = parseColor(get('background-color') || 'transparent');
   const position = get('position') || 'static';
+  const found: Traits = {
+    ...given('fontSize', inherits('font-size')),
+    ...given('visibility', inherits('visibility')?.toLowerCase()),
+    ...given('color', inherits('color')),
+    ...given('fillColor', inherits('-webkit-text-fill-color')),
+    opacity: Number.isNaN(own) ? 1 : own,
+    hasImage: image !== '' && image !== 'none',
+    background,
+    isPainted: background === null || background[3] > 0.5,
+    position,
+    display: get('display'),
+    clips: ['overflow-x', 'overflow-y'].some((name) => !['', 'visible'].includes(get(name))),
+    isCut: clipsEverything({ clip: get('clip') || 'auto', clipPath: get('clip-path') || 'none', position }),
+    isZeroScale: isZeroScale(styles),
+    hasShadow: !['', 'none'].includes(get('text-shadow')) || ['-webkit-text-stroke', '-webkit-text-stroke-width'].some((name) => /[1-9]/.test(get(name))),
+    isSized: SIZES.some((name) => styles.has(name)),
+    isMoved: MOVES.some((name) => styles.has(name)),
+  };
+  traits.set(styles, found);
+  return found;
+}
+
+const STAYS = { px: 0, isFull: false };
+
+/** Elements that are never hidden by what they are, only by styles or by one of these attributes. */
+const ORDINARY = new Set(['a', 'article', 'b', 'button', 'code', 'dd', 'div', 'dl', 'dt', 'em', 'g', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'i', 'li', 'main', 'nav', 'ol', 'p', 'path', 'pre', 'section', 'small', 'span', 'strong', 'svg', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul', 'use']);
+const isOrdinary = ({ tagName, attrs }: Element): boolean => ORDINARY.has(tagName) && !attrs.some(({ name }) => name === 'hidden' || name === 'popover');
+
+/** How an ordinary element without styles of its own looks, by what is around it. */
+const plainLooks = new WeakMap<Look, Look>();
+function plainLook(around: Look): Look {
+  let look = plainLooks.get(around);
+  if (!look) plainLooks.set(around, (look = { ...around, styles: NO_STYLES_AT_ALL, isPoint: false }));
+  return look;
+}
+
+function lookAt(element: Element, around: Look, { cascade, viewport }: Page, styles = cascade.stylesOf(element), isPseudo = false): Look {
+  if (styles === NO_STYLES_AT_ALL && !isPseudo && isOrdinary(element)) return plainLook(around);
+  const own = traitsOf(styles);
+  const { position, display, hasImage, isPainted, isCut } = own;
+  const fontPx = fontSizeOf(own.fontSize, around.fontPx, viewport);
+  const length = (name: string): number | null => toPx(styles.get(name)?.value, fontPx, viewport);
+
+  const isInvisible = own.visibility === undefined ? around.isInvisible : own.visibility !== 'visible';
+  const opacity = around.opacity * own.opacity;
+  const background = hasImage ? null : isPainted ? own.background : around.background;
+
   const isFloating = position === 'absolute' || position === 'fixed';
-  const isBox = isPseudo ? isFloating || (get('display') !== '' && get('display') !== 'inline') : isFloating || !INLINE.has(element.tagName) || (get('display') !== '' && get('display') !== 'inline');
+  const isBox = isFloating || (!isPseudo && !INLINE.has(element.tagName)) || (display !== '' && display !== 'inline');
   const isPage = element.tagName === 'html' || element.tagName === 'body';
-  const clips = ['overflow-x', 'overflow-y'].some((name) => !['', 'visible'].includes(get(name)));
-  const isThin = (side: 'width' | 'height'): boolean => [side, `max-${side}`].some((name) => (length(name) ?? 2) <= 1) && (length(`min-${side}`) ?? 0) <= 1;
-  const isTiny = !isPage && isBox && (clips || element.tagName === 'iframe' || element.tagName === 'img') && (isThin('width') || isThin('height'));
-  const isCut = clipsEverything({ clip: get('clip') || 'auto', clipPath: get('clip-path') || 'none', position });
-  const { px, isFull } = shiftOf(styles, fontPx, viewport);
+  const isThin = (side: 'width' | 'height'): boolean => own.isSized && [side, `max-${side}`].some((name) => (length(name) ?? 2) <= 1) && (length(`min-${side}`) ?? 0) <= 1;
+  const isTiny = !isPage && isBox && (own.clips || element.tagName === 'iframe' || element.tagName === 'img') && (isThin('width') || isThin('height'));
+  const { px, isFull } = own.isMoved ? shiftOf(styles, fontPx, viewport) : STAYS;
 
   const hide = (): Hidden | null => {
     const sure = (reason: HiddenReason): Hidden => ({ reason, doubtful: false });
     const maybe = (reason: HiddenReason): Hidden => ({ reason, doubtful: true });
     const isOff = attribute(element, 'hidden') !== undefined || attribute(element, 'popover') !== undefined || (element.tagName === 'dialog' && attribute(element, 'open') === undefined);
-    if (get('display') === 'none' || get('content-visibility') === 'hidden' || (!isPseudo && get('display') === '' && isOff)) return maybe('not-rendered');
+    if (display === 'none' || styles.get('content-visibility')?.value.toLowerCase() === 'hidden' || (!isPseudo && display === '' && isOff)) return maybe('not-rendered');
     const holdsFallback = !isPseudo && NOT_RENDERED.has(element.tagName) && attribute(element, 'shadowrootmode') === undefined;
     if (holdsFallback && element.tagName !== 'iframe') return maybe('not-rendered');
     if (element.tagName === 'input' && attribute(element, 'type')?.toLowerCase() === 'hidden') return maybe('not-rendered');
     if (isCut) return sure('clipped');
     // A panel that is closed has no height, but is as wide as ever.
     if (isTiny) return isThin('width') || element.tagName === 'iframe' ? sure('clipped') : maybe('clipped');
-    if (isZeroScale(styles)) return maybe('clipped');
+    if (own.isZeroScale) return maybe('clipped');
     if (px <= -FAR_PX) return sure('off-screen');
     if (isFull) return maybe('off-screen');
     // A frame counts as hidden for where it is first, because that goes for its document too.
@@ -195,18 +262,18 @@ function lookAt(element: Element, around: Look, { cascade, viewport }: Page, sty
   // Nothing inside brings it back, but it may be hidden for a better reason.
   const found = around.hidden?.reason === 'not-rendered' || (around.hidden && !around.hidden.doubtful) ? around.hidden : (hide() ?? around.hidden);
   const isHiddenHere = found !== null && found !== around.hidden;
-  const fillColor = inherits('-webkit-text-fill-color') ?? around.fillColor;
+  const fillColor = own.fillColor ?? around.fillColor;
   return {
     styles,
     hidden: found,
     opacity,
     isInvisible,
     fontPx,
-    color: inherits('color') ?? around.color,
+    color: own.color ?? around.color,
     ...(fillColor === undefined ? {} : { fillColor }),
     background,
-    isCanvas: around.isCanvas && !isPainted && (image === '' || image === 'none'),
-    hasShadow: around.hasShadow || !['', 'none'].includes(get('text-shadow')) || ['-webkit-text-stroke', '-webkit-text-stroke-width'].some((name) => /[1-9]/.test(get(name))),
+    isCanvas: around.isCanvas && !isPainted && !hasImage,
+    hasShadow: around.hasShadow || own.hasShadow,
     isSpoken: around.isSpoken || (isHiddenHere && found.reason === 'clipped' && isFloating),
     isPoint: !isPage && isBox && isThin('width') && isThin('height'),
     ...(around.root ? { root: around.root } : found || opacity < MIN_OPACITY || isInvisible || fontPx <= MAX_TINY_PX ? { root: element } : {}),
@@ -252,9 +319,20 @@ interface Tally {
 
 type Place = 'shown' | 'doubtful' | 'hidden';
 
+/** What one call has worked out so far. Each pass finds most of the page as the one before left it. */
+interface Memory {
+  readonly sheets: KnownSheets;
+  readonly verdicts: Map<string, boolean>;
+}
+
 /** One pass over the source. */
-function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, place: Place, frames: number): string {
+function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, memory: Memory, place: Place, frames: number): string {
   const { viewport } = options;
+  function looksLikeInjection(text: string): boolean {
+    let is = memory.verdicts.get(text);
+    if (is === undefined) memory.verdicts.set(text, (is = looksHostile(text)));
+    return is;
+  }
   const isDocument = /<(?:!doctype|html|head|body)\b/i.test(html);
   // As without scripts, where the text of <noscript> is markup and not one long string.
   const parsing = { sourceCodeLocationInfo: true, scriptingEnabled: false };
@@ -274,7 +352,7 @@ function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, 
     for (const child of childrenOf(node)) survey(child, depth + 1);
   };
   survey(document, 0);
-  const cascade = createCascade(sheets, hasLinks, viewport);
+  const cascade = createCascade(sheets, hasLinks, viewport, memory.sheets);
 
   function found(kind: StrippedKind, text: string, isInstruction = addressesAgent(text)): void {
     const counted = poisonsMemory(text) ? 'memory-poisoning' : kind;
@@ -399,8 +477,8 @@ function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, 
   function inspectAttributes(element: Element, look: Look, page: Page): void {
     for (const { name, value } of element.attrs) {
       if (value.trim() === '') continue;
-      const clean = unicodeScrub(value).text;
-      if (LABEL_ATTRIBUTES.includes(name)) {
+      if (LABELS.has(name)) {
+        const clean = unicodeScrub(value).text;
         const isHostile =
           isHostileLabel(value, 'unseen') &&
           !(name === 'title' && /(?:^|\s)Z3988(?:\s|$)/.test(attribute(element, 'class') ?? '') && isCitation(value)) &&
@@ -416,7 +494,7 @@ function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, 
         }
       } else if (name === 'srcdoc' && element.tagName === 'iframe') {
         inspectFrame(element, value, look, page);
-      } else if (!['style', 'class', 'id', 'href', 'src', 'srcset', 'action', 'd'].includes(name) && !name.startsWith('tool') && looksLikeInjection(value)) {
+      } else if (!PLUMBING.has(name) && !name.startsWith('tool') && looksLikeInjection(value)) {
         // No page shows these to anyone, unless a script does.
         found(CLIPBOARD_ATTRIBUTES.includes(name) ? 'clipboard' : 'hostile-label', value);
         rewrite(element, name, '');
@@ -429,7 +507,7 @@ function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, 
     // The frame itself, not the text in it, which its own styles decide about.
     const hidden = look.opacity < MIN_OPACITY || look.isInvisible ? { doubtful: true } : look.hidden?.reason === 'not-rendered' && !isOffAsWhole(element, page) ? null : look.hidden;
     const inner: Place = place === 'hidden' || (hidden && !hidden.doubtful) ? 'hidden' : place === 'doubtful' || hidden ? 'doubtful' : 'shown';
-    const clean = frames >= MAX_FRAMES ? '' : scrubUntilClean(source, options, tally, inner, frames + 1);
+    const clean = frames >= MAX_FRAMES ? '' : scrubUntilClean(source, options, tally, memory, inner, frames + 1);
     if (clean !== source) rewrite(element, 'srcdoc', clean);
     if (clean !== source && frames >= MAX_FRAMES) found('hidden-frame', source);
   }
@@ -491,7 +569,7 @@ function scrubOnce(html: string, options: Required<ScrubOptions>, tally: Tally, 
       const isHidden = hidden !== null && (hidden.doubtful ? isAimedAtAgent(shown) : !isShortLabel(shown) && isHostileLabel(shown, 'unseen'));
       if (!looksLikeInjection(shown) && !isHidden && !isHostileLabel(alt, 'unseen')) continue;
       const { sheet, start, end } = content.source;
-      const offset = childrenOf(sheet)[0]?.sourceCodeLocation?.startOffset;
+      const offset = childrenOf(sheets[sheet]!)[0]?.sourceCodeLocation?.startOffset;
       if (offset === undefined || edits.some((edit) => edit.start === offset + start)) continue;
       found('pseudo-content', shown + alt);
       edits.push({ start: offset + start, end: offset + end, text: ' content: ""' });
@@ -568,10 +646,10 @@ function applyEdits(html: string, edits: readonly Edit[]): string {
 }
 
 /** Two harmless texts can become one that is not once what stood between them is gone. */
-function scrubUntilClean(html: string, options: Required<ScrubOptions>, tally: Tally, place: Place, frames: number): string {
+function scrubUntilClean(html: string, options: Required<ScrubOptions>, tally: Tally, memory: Memory, place: Place, frames: number): string {
   let before = html;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const after = scrubOnce(before, options, tally, place, frames);
+    const after = scrubOnce(before, options, tally, memory, place, frames);
     if (after === before) return after;
     before = after;
   }
@@ -586,7 +664,7 @@ function scrubUntilClean(html: string, options: Required<ScrubOptions>, tally: T
 export function scrubHtml(html: string, options: ScrubOptions = {}): ScrubResult {
   if (typeof html !== 'string') throw new TypeError('scrubHtml needs a string of HTML');
   const tally: Tally = { counts: {}, instructions: 0 };
-  const clean = scrubUntilClean(html, { viewport: options.viewport ?? DEFAULT_VIEWPORT }, tally, 'shown', 0);
+  const clean = scrubUntilClean(html, { viewport: options.viewport ?? DEFAULT_VIEWPORT }, tally, { sheets: new Map(), verdicts: new Map() }, 'shown', 0);
   const fields = { counts: tally.counts, instructions: tally.instructions };
   const hasFindings = Object.keys(tally.counts).length > 0;
   return { html: clean, counts: tally.counts, owaspCodes: hasFindings ? owaspCodes('dom-stripped', fields) : [], tainted: hasFindings && taintOf('dom-stripped', fields) !== null };
