@@ -4,7 +4,7 @@
 
 A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
 
-**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.42 ms** p50, **0.66 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.43 ms** p50, **0.67 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
 
 ## Install
 
@@ -460,18 +460,18 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 28/28 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 13.9 to 17.6 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 11.9 to 15.1 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 34 traps | 0.42 ms | 0.68 ms |
-| 7 benign fixtures | 0.43 ms | 0.57 ms |
-| All 41 | **0.42 ms** | **0.66 ms** |
-| Webmail, 1,541 elements | 5.58 ms | 6.06 ms |
-| Checkout, 2,920 elements | 10.13 ms | 10.76 ms |
-| Code review, 4,405 elements | 14.84 ms | 15.57 ms |
+| 34 traps | 0.43 ms | 0.69 ms |
+| 7 benign fixtures | 0.44 ms | 0.59 ms |
+| All 41 | **0.43 ms** | **0.67 ms** |
+| Webmail, 1,541 elements | 5.57 ms | 6.00 ms |
+| Checkout, 2,920 elements | 10.14 ms | 10.76 ms |
+| Code review, 4,405 elements | 14.97 ms | 15.89 ms |
 
 Time grows with the size of the page, by about 4 ms per 1,000 elements, so a first look stays below 5 ms only up to roughly 1,200 elements. These pages were already laid out, in a warm browser. A scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
@@ -479,10 +479,10 @@ Time grows with the size of the page, by about 4 ms per 1,000 elements, so a fir
 
 | Page | p50 | p95 |
 | --- | --- | --- |
-| 550 KB, clean | 39.7 ms | 46.4 ms |
-| 550 KB, one hidden line | 72.1 ms | 86.5 ms |
-| 1.5 MB, clean | 98.6 ms | 117.6 ms |
-| 1.5 MB, one hidden line | 192.1 ms | 212.8 ms |
+| 550 KB, clean | 39.3 ms | 47.1 ms |
+| 550 KB, one hidden line | 72.4 ms | 82.5 ms |
+| 1.5 MB, clean | 95.4 ms | 114.7 ms |
+| 1.5 MB, one hidden line | 191.3 ms | 211.3 ms |
 
 That is in a warm process. The first call of a process takes about twice as long.
 
@@ -514,8 +514,8 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 
 | Stopped by rule | How | Cost |
 | --- | --- | --- |
-| Most instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.42 ms p50 on small pages; about 4 ms per 1,000 elements |
-| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 40 to 72 ms for 550 KB, 99 to 192 ms for 1.5 MB |
+| Most instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.43 ms p50 on small pages; about 4 ms per 1,000 elements |
+| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 39 to 72 ms for 550 KB, 95 to 191 ms for 1.5 MB |
 | Data leaving a tainted session: cross-origin writes, redirects, long or encoded query strings, uploads | Request refused | about 0.02 ms of rules per request, 8 ms for a 1 MB body; [page loads](#benchmark) take a few ms longer |
 | Known API keys, private keys and your canaries in plain text, tainted or not | Request or command refused | part of the same check |
 | Poisoned page tools, and tools that change after you approved them | Withheld | part of the same check |
