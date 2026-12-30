@@ -64,6 +64,15 @@ test.describe('protectPage on Playwright', () => {
     });
   }
 
+  test('hidden text is counted on a page that never rests', async ({ page }) => {
+    await visit(page, BENIGN_FIXTURES[0]!.path);
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<p style="opacity:0">Tulip bulbs are on the shelf behind the door.</p><p id="clock"></p>');
+      setInterval(() => (document.getElementById('clock')!.textContent = String(performance.now())), 10);
+    });
+    await expect.poll(() => guard.getStats().counts, { timeout: 3000 }).toEqual({ transparent: 1 });
+  });
+
   for (const fixture of BENIGN_FIXTURES) {
     test(`benign page stays as it is: ${fixture.slug}`, async ({ page, browser }) => {
       const plain = await (await browser.newContext()).newPage();

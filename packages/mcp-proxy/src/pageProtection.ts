@@ -61,16 +61,38 @@ export function protectPage(): void {
   }
 
   let lasting: ReturnType<typeof setTimeout> | undefined;
+  /** What has been hidden ever since the timer was set, and what is now. */
+  let settled: ReadonlyMap<Counter, number> = new Map();
+  let latest: ReadonlyMap<Counter, number> = new Map();
+
+  const hasNews = (total: ReadonlyMap<Counter, number>): boolean => Array.from(total).some(([kind, count]) => count > (reported.get(kind) ?? 0));
+
+  function reportLasting(): void {
+    lasting = undefined;
+    report(settled);
+    if (hasNews(latest)) waitFor(latest);
+  }
+
+  function waitFor(total: ReadonlyMap<Counter, number>): void {
+    settled = total;
+    lasting = setTimeout(reportLasting, LASTING_MS);
+  }
 
   /**
    * A menu that fades in is transparent for a moment, and its text comes back right after. So harmless text only counts
    * if it is still hidden a little later, while an instruction counts at once.
    */
   function reportScrub(total: ReadonlyMap<Counter, number>): void {
-    clearTimeout(lasting);
+    latest = total;
     // Timers never fire where scripts are off.
-    if ((total.get('instructions') ?? 0) > (reported.get('instructions') ?? 0) || isScriptless()) report(total);
-    else lasting = setTimeout(report, LASTING_MS, total);
+    if ((total.get('instructions') ?? 0) > (reported.get('instructions') ?? 0) || isScriptless()) {
+      clearTimeout(lasting);
+      lasting = undefined;
+      report(total);
+    }
+    // A page that never rests must not put it off forever, so the timer keeps running.
+    else if (lasting !== undefined) settled = new Map(Array.from(settled, ([kind, count]) => [kind, Math.min(count, total.get(kind) ?? 0)]));
+    else if (hasNews(total)) waitFor(total);
   }
 
   const reportOne = (kind: 'webmcp-tool' | 'webmcp-output' | 'clipboard'): void =>

@@ -383,6 +383,17 @@ function blends(element: Element, style: CSSStyleDeclaration, paint: string, sce
 const SVG = 'http://www.w3.org/2000/svg';
 const SVG_LABELS = 'title, desc, metadata';
 
+const rulers = new WeakMap<Document, Range>();
+
+/** One range for all texts: the browser updates every range there is on each change of the page, until it is collected. */
+function rectsOf(text: Text): DOMRect[] {
+  const { ownerDocument } = text;
+  let ruler = rulers.get(ownerDocument);
+  if (!ruler) rulers.set(ownerDocument, (ruler = ownerDocument.createRange()));
+  ruler.selectNodeContents(text);
+  return Array.from(ruler.getClientRects());
+}
+
 function hiddenReason(text: Text, parent: Element, scene: Scene): HiddenReason | null {
   const look = lookAt(parent, scene);
   const { style } = look;
@@ -394,9 +405,7 @@ function hiddenReason(text: Text, parent: Element, scene: Scene): HiddenReason |
   if (fontSize === 0 || (!isSvg && fontSize <= MAX_TINY_PX)) return 'tiny-font';
   if (look.clipped) return 'clipped';
 
-  const range = text.ownerDocument.createRange();
-  range.selectNodeContents(text);
-  const rects = Array.from(range.getClientRects());
+  const rects = rectsOf(text);
   if (rects.length === 0) return 'not-rendered';
   if (rects.every(isSliver)) return 'clipped';
   if (isSvg && rects.every((rect) => rect.height <= MAX_TINY_PX)) return 'tiny-font';

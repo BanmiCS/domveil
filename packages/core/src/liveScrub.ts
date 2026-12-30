@@ -92,6 +92,8 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
   let freshMs = 0;
   /** What is left of a sweep, and whether another one has to follow. */
   let slices: Node[][] = [];
+  /** Text for screen readers that this sweep has come by, in the order of the page. */
+  let swept: Finding[] = [];
   let sweepIsDue = false;
   /** The page has to be looked at in one go. */
   let wholeIsDue = false;
@@ -219,8 +221,8 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
     for (const root of treeTops()) addToPalette(palette, root);
   }
 
-  /** Looks at parts of the page, and at what has to be judged together with them. */
-  function scrubParts(nodes: Iterable<Node>, inHiddenFrame: boolean): void {
+  /** Looks at parts of the page, and at what has to be judged together with them. Returns the text for screen readers in them. */
+  function scrubParts(nodes: Iterable<Node>, inHiddenFrame: boolean): Finding[] {
     const settled = settle(nodes);
     // Closed shadow roots are not found from their hosts.
     const inside = new Set(settled);
@@ -239,20 +241,17 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
     edits.push(...found.findings);
     const judged = new Set([...found.findings, ...found.spoken].map(({ node }) => node));
     const stripped = new Set(found.findings.map(({ node }) => node));
-    spoken = [
-      ...spoken.filter(({ node }) => node.isConnected && !judged.has(node) && !isWithin(node, scope)),
-      ...found.spoken.filter(({ node }) => !stripped.has(node)),
-    ];
-    // Pieces of one instruction may be far apart.
-    if (found.spoken.length > 0 && looksLikeInjection(inOrder(spoken))) wholeIsDue = true;
+    const heard = found.spoken.filter(({ node }) => !stripped.has(node));
+    spoken = [...spoken.filter(({ node }) => node.isConnected && !judged.has(node) && !isWithin(node, scope)), ...heard];
+    return heard;
   }
 
   /** False if there was not enough time for all of it. */
-  function scrubSlices(groups: Node[][], started: number): boolean {
+  function scrubSlices(groups: Node[][], started: number, onSpoken: (heard: readonly Finding[]) => void): boolean {
     frames.uncover();
     const inHiddenFrame = isInHiddenFrame();
     if (inHiddenFrame !== wasInHiddenFrame) wholeIsDue = true;
-    do scrubParts(groups.shift() ?? [], inHiddenFrame);
+    do onSpoken(scrubParts(groups.shift() ?? [], inHiddenFrame));
     while (groups.length > 0 && performance.now() - started < SLICE_MS);
     for (const root of roots) if (!root.isConnected) roots.delete(root);
     informFrames(inHiddenFrame);
@@ -275,7 +274,10 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
       else for (const part of parts) if ('querySelectorAll' in part) addToPalette(palette, part as ParentNode & Node);
       freshMs = 0;
     }
-    const isDone = scrubSlices(fresh, started);
+    let isHeard = false;
+    const isDone = scrubSlices(fresh, started, (heard) => (isHeard ||= heard.length > 0));
+    // Pieces of one instruction may be far apart.
+    if (isHeard && looksLikeInjection(inOrder(spoken))) wholeIsDue = true;
     const finished = performance.now();
     freshMs += finished - started;
     partsReadyAt = isDone ? finished + Math.min(MAX_WAIT_MS, freshMs * BACKOFF) : finished;
@@ -288,9 +290,11 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
       sweepIsDue = false;
       unswept = undefined;
       slices = slice(treeTops(), SLICE_ELEMENTS);
+      swept = [];
       readPalette();
     }
-    scrubSlices(slices, started);
+    // They come in order here, and sorting thousands of them for every slice would take longer than looking for them.
+    if (scrubSlices(slices, started, (heard) => swept.push(...heard)) && looksLikeInjection(swept.map(({ text }) => text).join(' '))) wholeIsDue = true;
     sweepReadyAt = performance.now() + (performance.now() - started) * BACKOFF;
   }
 
