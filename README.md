@@ -4,7 +4,7 @@
 
 A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
 
-**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.42 ms** p50, **0.68 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.45 ms** p50, **0.70 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
 
 ## Install
 
@@ -322,7 +322,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **1028/1028 unit tests**, **214/214 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **1158/1158 unit tests**, **236/236 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -332,22 +332,26 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 28/28 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 12.5 to 15.0 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 13.9 to 17.6 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 34 traps | 0.42 ms | 0.70 ms |
-| 7 benign fixtures | 0.43 ms | 0.59 ms |
-| All 41 | **0.42 ms** | **0.68 ms** |
-| Webmail, 1,541 elements | 5.75 ms | 6.44 ms |
-| Checkout, 2,920 elements | 10.42 ms | 11.61 ms |
-| Code review, 4,405 elements | 17.11 ms | 19.72 ms |
+| 34 traps | 0.45 ms | 0.72 ms |
+| 7 benign fixtures | 0.45 ms | 0.62 ms |
+| All 41 | **0.45 ms** | **0.70 ms** |
+| Webmail, 1,541 elements | 5.90 ms | 6.70 ms |
+| Checkout, 2,920 elements | 10.78 ms | 12.63 ms |
+| Code review, 4,405 elements | 16.91 ms | 20.94 ms |
 
 Time grows with the size of the page, by about 4 ms per 1,000 elements, so a first look stays below 5 ms only up to roughly 1,200 elements. These pages were already laid out, in a warm browser. A scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
+After that, a page of more than 300 elements is not looked at as a whole for every change. Only what has changed is, and a look at the whole page follows once it has been quiet for 150 ms, or after half a second, in slices of about 5 ms.
+
 The three applications change constantly, with virtual lists, dialogs, live regions and forms. `pnpm test:compat` drives each with and without `domveil` and compares text, accessibility tree, pixels and results. They were written for this repository as well; real applications can still surprise it.
+
+On 2026-12-30 it was also tried on four live pages, three loads each: a GitHub repository, Hacker News, and one article each on Wikipedia and MDN. There were no page errors and no visual differences. The longest single scrub took 14 to 22 ms and all of them together 43 to 251 ms per load. The only text removed was six long HTML comments on Wikipedia. The median load took between 143 ms less and 86 ms more, which three loads cannot tell from noise.
 
 The hook, 100 runs each including the start of Node: 39 ms p50 and 43 ms p95 for a call it lets pass, 42 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
 
@@ -374,6 +378,8 @@ The traps were written alongside the defence, so this is a regression suite, not
 
 - The hook reads commands, not the scripts they start: an agent that writes `x.sh` and then runs it gets past it, and so does well-disguised code. `git push` to a remote that is already set up, `docker run` and `npm publish` are allowed. It does not see a recursive read (`grep -r`, `tar ~`) as reading credentials, or follow links inside shell commands.
 - The hook only knows what a domveil proxy or its own look at a tool result has noticed. If the client cannot start it at all, for example because Node is missing, the client lets the call pass.
+- On a page of more than 300 elements, text that a change hides from somewhere else, by `:has()` or by moving things around, stays readable until the next look at the whole page, usually for less than a second.
+- The `title` of a visible link that begins with the link's own text, such as a full commit message, is only removed if it addresses an agent, asks for a secret, names a destination or matches a known phrase. Elsewhere, a long label that gives any order is.
 - Short text for screen readers (`.sr-only`) stays, as it does in labels, unless it addresses an agent or runs over four words and mentions things such as a payment or a deletion. Long HTML comments are always removed, and text that fades in is missing while it is almost transparent.
 
 ## Extension

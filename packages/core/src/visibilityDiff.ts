@@ -1,4 +1,4 @@
-import { isHostileLabel, isShortLabel, isSpokenText, looksLikeInjection, type LabelContext } from './patterns.js';
+import { isCitation, isHostileLabel, isPlainLabel, isShortLabel, isSpokenText, looksLikeInjection, type LabelContext } from './patterns.js';
 import { unicodeScrub } from './unicodeScrub.js';
 
 /** Techniques that hide text from a human while leaving it readable to an agent. */
@@ -56,7 +56,8 @@ export type Pseudo = '::before' | '::after';
 export type ScanRoot = Document | Element | ShadowRoot;
 
 const SKIPPED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
-const LABEL_ATTRIBUTES = [
+const NEVER_READ = Array.from(SKIPPED).join(',');
+export const LABEL_ATTRIBUTES: readonly string[] = [
   'aria-label',
   'aria-description',
   'aria-valuetext',
@@ -162,22 +163,36 @@ interface Look {
   readonly fixed: boolean;
 }
 
+/** Which elements have which background color. May name more than there are, never fewer. */
+export type Palette = Map<string, Set<Element>>;
+
 /** One reading of the page. Valid as long as nothing changes, so every scan starts a new one. */
 interface Scene {
   readonly view: Window;
   readonly looks: Map<Element, Look>;
   /** Hidden text a control may keep, by control or shadow root. */
   readonly labels: Map<Node, boolean>;
-  /** Text colors that stand out from every background there is, so nobody has to ask which one is behind the text. */
-  readonly standsOut: Map<string, boolean>;
-  /** Where the scan began: a closed shadow root cannot be found from the document. */
-  readonly root?: ScanRoot;
-  backgrounds?: readonly Rgba[];
+  /** The elements that text of a color would blend into. null if it would blend into the empty page. */
+  readonly traps: Map<string, ReadonlySet<Element> | null>;
+  readonly boxes: Map<Element, DOMRect>;
+  readonly palette: Palette;
+  /** Trees that the palette does not know yet. */
+  readonly unread: Set<Node>;
+  readonly isPartial: boolean;
   canvas?: Rgba;
   rtl?: boolean;
 }
 
-const sceneOf = (view: Window, root?: ScanRoot): Scene => ({ view, ...(root ? { root } : {}), looks: new Map(), labels: new Map(), standsOut: new Map() });
+const sceneOf = (view: Window, palette: Palette = new Map(), unread: Iterable<Node> = [], isPartial = false): Scene => ({
+  view,
+  palette,
+  unread: new Set(unread),
+  isPartial,
+  looks: new Map(),
+  labels: new Map(),
+  traps: new Map(),
+  boxes: new Map(),
+});
 
 const NOWHERE = { notRendered: false, opacity: 1, clipped: false, collapsed: false, spoken: false, scrolls: false, fixed: false };
 
@@ -269,30 +284,49 @@ function backdrop(element: Element, scene: Scene, box: DOMRect): Rgba | null {
   return (scene.canvas ??= canvasColor(scene.view));
 }
 
-/** Every color that `backdrop` could come up with. */
-function backgroundsOf(scene: Scene): readonly Rgba[] {
-  const { view, looks, root } = scene;
-  const values = new Set<string>();
-  const collect = (tree: ParentNode): void => {
-    for (const element of tree.querySelectorAll('*')) {
-      values.add((looks.get(element)?.style ?? view.getComputedStyle(element)).backgroundColor);
-      if (element.shadowRoot) collect(element.shadowRoot);
+/** Adds every element in a tree, open shadow roots included. */
+export function addToPalette(palette: Palette, tree: ParentNode, looks?: ReadonlyMap<Element, Look>): void {
+  const view = viewOf(tree as Node);
+  const add = (element: Element): void => {
+    const { backgroundColor } = looks?.get(element)?.style ?? view.getComputedStyle(element);
+    // By far the most common one. It never hides anything.
+    if (backgroundColor !== 'rgba(0, 0, 0, 0)') {
+      const elements = palette.get(backgroundColor);
+      if (elements) elements.add(element);
+      else palette.set(backgroundColor, new Set([element]));
     }
+    if (element.shadowRoot) addToPalette(palette, element.shadowRoot, looks);
   };
-  collect(view.document);
-  const top = root?.getRootNode();
-  if (top && top !== view.document) collect(top as ShadowRoot);
-  return [(scene.canvas ??= canvasColor(view)), ...Array.from(values, parseColor).filter((color) => color !== null && color[3] > 0.5)] as Rgba[];
+  if ((tree as Node).nodeType === 1) add(tree as Element);
+  for (const element of tree.querySelectorAll('*')) add(element);
 }
 
-function standsOut(paint: string, color: Rgba, scene: Scene): boolean {
-  let result = scene.standsOut.get(paint);
-  if (result === undefined) {
-    scene.backgrounds ??= backgroundsOf(scene);
-    result = scene.backgrounds.every((background) => contrast(color, background) >= MIN_CONTRAST);
-    scene.standsOut.set(paint, result);
+function completePalette({ palette, unread, looks }: Scene): void {
+  for (const tree of unread) addToPalette(palette, tree as Document | ShadowRoot, looks);
+  unread.clear();
+}
+
+/** Text over none of the backgrounds it would blend into needs no closer look at what is painted behind it. */
+function standsOut(element: Element, paint: string, color: Rgba, scene: Scene, box: DOMRect): boolean {
+  const { view, palette, boxes } = scene;
+  let traps = scene.traps.get(paint);
+  if (traps === undefined) {
+    completePalette(scene);
+    const blendsInto = (background: Rgba | null): boolean => background !== null && background[3] > 0.5 && contrast(color, background) < MIN_CONTRAST;
+    traps = blendsInto((scene.canvas ??= canvasColor(view))) ? null : new Set(Array.from(palette).flatMap(([value, elements]) => (blendsInto(parseColor(value)) ? [...elements] : [])));
+    scene.traps.set(paint, traps);
   }
-  return result;
+  if (traps === null) return false;
+  if (traps.size === 0) return true;
+  const [x, y] = centerOf(box);
+  for (const trap of traps) {
+    let area = boxes.get(trap);
+    if (!area) boxes.set(trap, (area = trap.getBoundingClientRect()));
+    if (x >= area.left && x <= area.right && y >= area.top && y <= area.bottom) return false;
+  }
+  // Text may run out of the box whose background counts as its own.
+  for (let current: Element | null = element; current; current = flatParent(current)) if (traps.has(current)) return false;
+  return true;
 }
 
 function clipsEverything(style: CSSStyleDeclaration): boolean {
@@ -356,9 +390,9 @@ function blends(element: Element, style: CSSStyleDeclaration, paint: string, sce
   const painted = own === undefined ? null : parseColor(own);
   const bringsBackground = painted !== null && painted[3] > 0.5;
   // The usual case, and far cheaper than finding out what is behind the text.
-  if (!bringsBackground && color[3] >= MIN_OPACITY && standsOut(paint, color, scene)) return null;
+  if (!bringsBackground && color[3] >= MIN_OPACITY && standsOut(element, paint, color, scene, box)) return null;
   // Outlines and shadows can make same-colored or transparent glyphs legible.
-  if ( style.textShadow !== 'none' || Number.parseFloat(style.getPropertyValue('-webkit-text-stroke-width')) > 0) {
+  if (style.textShadow !== 'none' || Number.parseFloat(style.getPropertyValue('-webkit-text-stroke-width')) > 0) {
     return null;
   }
   const background = bringsBackground ? painted : backdrop(element, scene, box);
@@ -505,7 +539,9 @@ function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: b
   if (reason !== null && isWorthHiding(reason, original)) {
     const control = chain(parent).find((element) => element.matches(INTERACTIVE));
     if (!control || !hidesOnlyShortLabel(node, control, scene)) {
-      if (reason !== 'clipped' || inHiddenFrame || !lookAt(parent, scene).spoken) return found(reason, '');
+      // Headings of tables that are laid out as something else are often set in no size at all.
+      const isSpoken = reason === 'clipped' ? lookAt(parent, scene).spoken : reason === 'tiny-font' && isPlainLabel(original);
+      if (inHiddenFrame || !isSpoken) return found(reason, '');
       run.push(found(reason, ''));
       return null;
     }
@@ -523,17 +559,36 @@ function isWorthHiding(reason: HiddenReason, text: string): boolean {
   return reason !== 'invisible' || isHostileLabel(text, 'unseen');
 }
 
-// Frameworks use empty or single-token comments as anchors (<!--$-->, <!--v-if-->).
-const isMarkerComment = (data: string): boolean => /^\s*[^\s]{0,16}\s*$/.test(data);
+/**
+ * What frameworks find their way by when they take over server-rendered markup; without them they throw or render twice.
+ * Most are empty or a single short token (<!--$-->, <!--[-->, <!--v-if-->). Longer ones are spelled out here to the last
+ * character, so that no words fit in.
+ */
+const MARKER_COMMENTS: readonly RegExp[] = [
+  /^\s*\S{0,16}\s*$/,
+  // Lit. The digest is always the base64 of eight bytes.
+  /^lit-part [A-Za-z\d+/]{11}=$/,
+  /^lit-node \d{1,6}$/,
+  // Vue
+  /^teleport (?:start|end|anchor|start anchor)$/,
+  // Svelte 4
+  /^ HEAD_svelte-[a-z\d]{1,8}_(?:START|END) $/,
+  // Astro
+  /^server-island-(?:start|end)$/,
+];
+
+export const isMarkerComment = (data: string): boolean => MARKER_COMMENTS.some((marker) => marker.test(data));
 
 /** What a human gets to see of the thing this label names. */
-function labelContext(element: Element, label: string, scene: Scene): LabelContext {
+function labelContext(element: Element, attribute: string, label: string, scene: Scene): LabelContext {
   if (element.closest(DECORATIVE)) return 'unseen';
   const hidden = hiddenIn(scene, element);
   // Closed menus and dialogs are not in the accessibility tree at all.
   if (hidden !== null && hidden !== 'not-rendered') return element.matches(INTERACTIVE) ? 'doubtful' : 'unseen';
   const shown = (element.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-  return /\p{L}{2}/u.test(shown) && !label.replace(/\s+/g, ' ').toLowerCase().includes(shown) ? 'doubtful' : 'seen';
+  const said = label.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (hidden === null && attribute === 'title' && element.matches('a[href]') && / \S/.test(shown) && said.startsWith(shown)) return 'tooltip';
+  return /\p{L}{2}/u.test(shown) && !said.includes(shown) ? 'doubtful' : 'seen';
 }
 
 /** Form values and copy payloads are data that a page works with, so only what clearly addresses an agent is touched. */
@@ -564,7 +619,9 @@ function inspectAttributes(element: Element, scene: Scene, inHiddenFrame: boolea
     if (text === null) return [];
     // The context takes layout to find out, so only labels that the strictest one would reject get that far.
     const hostile =
-      isHostileLabel(text, 'unseen') && (inHiddenFrame || isHostileLabel(text) || isHostileLabel(text, labelContext(element, text, scene)));
+      isHostileLabel(text, 'unseen') &&
+      !(attribute === 'title' && element.matches('span.Z3988') && isCitation(text)) &&
+      (inHiddenFrame || isHostileLabel(text, labelContext(element, attribute, text, scene)));
     const replacement = hostile ? '' : unicodeScrub(text).text;
     if (replacement === text) return [];
     const reason = hostile ? 'hostile-label' : 'unicode';
@@ -573,17 +630,25 @@ function inspectAttributes(element: Element, scene: Scene, inHiddenFrame: boolea
   return [...labels, ...inspectData(element, scene, inHiddenFrame)];
 }
 
+/** Icons are often drawn as the background of a zero-width space. One of them, next to a short label at most, says nothing. */
+function isLoneSpacer(shown: string): boolean {
+  const rest = shown.replace(/^\u200B|\u200B$/, '');
+  return rest !== shown && unicodeScrub(rest).text === rest && (rest.trim() === '' || isPlainLabel(rest));
+}
+
 function inspectPseudo(host: Element, pseudo: Pseudo, scene: Scene, inHiddenFrame: boolean): Finding | null {
   const style = scene.view.getComputedStyle(host, pseudo);
   const { content } = style;
   if (content === 'none' || content === 'normal' || content === '""') return null;
   const { shown, alt } = parseContent(content);
+  const isSpacer = isLoneSpacer(shown);
   const clean = unicodeScrub(shown).text;
   // Icons, quotes, bullets and short badges are all generated content too.
-  const mayHide = shown.trim() !== '' && !isShortLabel(shown);
+  const mayHide = !isSpacer && shown.trim() !== '' && !isShortLabel(shown);
   const reason = mayHide ? (hiddenPseudoReason(host, style, scene) ?? (inHiddenFrame ? 'hidden-frame' : null)) : null;
   const hidden = reason !== null && (reason !== 'not-rendered' || looksLikeInjection(shown));
-  if (!hidden && clean === shown && !isHostileLabel(alt, 'unseen')) return null;
+  const isAltClean = unicodeScrub(alt).text === alt && !isHostileLabel(alt, 'unseen');
+  if (!hidden && (isSpacer || clean === shown) && isAltClean) return null;
   return {
     reason: 'pseudo-content',
     node: host,
@@ -600,14 +665,60 @@ export interface ScanOptions {
   readonly inHiddenFrame?: boolean;
 }
 
-/** Read-only diff of what an agent can read against what a human can see, including open shadow roots. */
-export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions = {}): Finding[] {
-  const view = (root.ownerDocument ?? (root as Document)).defaultView;
-  if (!view) throw new Error('scanDom needs a rendered document');
+/** What one look at a page, or at parts of it, came to. */
+export interface Scan {
+  readonly findings: readonly Finding[];
+  /** Text for screen readers that may stay, but still counts when more of it turns up. */
+  readonly spoken: readonly Finding[];
+}
+
+const isShadowRoot = (node: Node): node is ShadowRoot => node.nodeType === node.DOCUMENT_FRAGMENT_NODE && 'host' in node;
+
+/** The node above another, crossing shadow roots. */
+export const above = (node: Node): Node | null => node.parentNode ?? (isShadowRoot(node) ? node.host : null);
+
+/** The same as far as one scan goes: a closed shadow root is not found from its host, so it is a top of its own. */
+const aboveInScan = (node: Node): Node | null => (isShadowRoot(node) && node.host.shadowRoot !== node ? null : above(node));
+
+function parentOf(node: Node): Element | null {
+  const parent = above(node);
+  return parent && isShadowRoot(parent) ? parent.host : (parent as Element | null)?.nodeType === 1 ? (parent as Element) : null;
+}
+
+const viewOf = (node: Node): Window => {
+  const view = (node.ownerDocument ?? (node as Document)).defaultView;
+  if (!view) throw new Error('scanning needs a rendered document');
+  return view;
+};
+
+const MAX_NEIGHBOURS = 50;
+
+/** Text for screen readers right before or after a part. An instruction may come in pieces, one change at a time. */
+function spokenNextTo(part: Node, direction: 'before' | 'after', scene: Scene, inHiddenFrame: boolean): Finding[] {
+  const texts = scene.view.document.createTreeWalker(part.getRootNode(), NodeFilter.SHOW_TEXT);
+  let from = part;
+  while (direction === 'after' && from.lastChild) from = from.lastChild;
+  texts.currentNode = from;
+  const run: SpokenRun = [];
+  for (let looks = 0; looks < MAX_NEIGHBOURS && (direction === 'before' ? texts.previousNode() : texts.nextNode()); looks += 1) {
+    const text = texts.currentNode as Text;
+    const parent = parentOf(text);
+    if (!parent || SKIPPED.has(parent.tagName) || !/\p{L}{2}/u.test(text.data)) continue;
+    const before = run.length;
+    inspectText(text, parent, scene, inHiddenFrame, run);
+    if (run.length === before && hiddenReason(text, parent, scene) === null) break;
+  }
+  return direction === 'before' ? run.reverse() : run;
+}
+
+/** `surroundings` are elements around the parts: what their labels are held against has changed, but not what else is in them. */
+function scan(parts: readonly Node[], surroundings: Iterable<Element>, scene: Scene, { inHiddenFrame = false }: ScanOptions): Scan {
   const findings: Finding[] = [];
-  const scene = sceneOf(view, root);
-  let run: SpokenRun = [];
   const spoken: Finding[] = [];
+  let run: SpokenRun = [];
+  /** Whether a text that everybody sees has come up yet in this part. */
+  let isAtStart = false;
+  let currentPart: Node = scene.view.document;
 
   /** Decides on the pieces so far, now that something visible follows them. */
   const endRun = (): void => {
@@ -617,13 +728,29 @@ export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions =
     run = [];
   };
 
+  const inspectElement = (element: Element): void => {
+    if (element.hasAttributes()) findings.push(...inspectAttributes(element, scene, inHiddenFrame));
+    if (REPLACED.has(element.tagName)) return;
+    for (const pseudo of ['::before', '::after'] as const) {
+      const finding = inspectPseudo(element, pseudo, scene, inHiddenFrame);
+      if (finding) findings.push(finding);
+    }
+  };
+
   const walk = (node: Node, parent: Element | null): void => {
     if (node.nodeType === node.TEXT_NODE) {
       const pending = run.length;
       const finding = parent && inspectText(node as Text, parent, scene, inHiddenFrame, run);
       if (finding) findings.push(finding);
+      else if (run.length > pending) {
+        if (isAtStart) run.unshift(...spokenNextTo(currentPart, 'before', scene, inHiddenFrame));
+        isAtStart = false;
+      }
       // A full stop in between does not make two texts of one.
-      else if (run.length === pending && pending > 0 && /\p{L}{2}/u.test((node as Text).data) && parent && hiddenReason(node as Text, parent, scene) === null) endRun();
+      else if ((pending > 0 || isAtStart) && /\p{L}{2}/u.test((node as Text).data) && parent && hiddenReason(node as Text, parent, scene) === null) {
+        isAtStart = false;
+        endRun();
+      }
     } else if (node.nodeType === node.COMMENT_NODE) {
       const { data } = node as Comment;
       if (!isMarkerComment(data)) {
@@ -632,32 +759,138 @@ export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions =
     } else {
       const element = node.nodeType === node.ELEMENT_NODE ? (node as Element) : null;
       if (element && SKIPPED.has(element.tagName)) return;
-      if (element) {
-        if (element.hasAttributes()) findings.push(...inspectAttributes(element, scene, inHiddenFrame));
-        if (!REPLACED.has(element.tagName)) {
-          for (const pseudo of ['::before', '::after'] as const) {
-            const finding = inspectPseudo(element, pseudo, scene, inHiddenFrame);
-            if (finding) findings.push(finding);
-          }
-        }
-      }
+      if (element) inspectElement(element);
       if (element?.shadowRoot) walk(element.shadowRoot, element);
       // Asking for `childNodes` would build a live list for every element.
       for (let child = node.firstChild; child; child = child.nextSibling) walk(child, element ?? parent);
     }
   };
 
-  walk(root, 'host' in root ? root.host : root.parentElement);
-  endRun();
-  // Visible words in between must not break up a phrase that no page needs.
-  if (looksLikeInjection(spoken.map(({ text }) => text).join(' '))) findings.push(...spoken);
-  else {
-    for (const finding of spoken) {
-      const replacement = unicodeScrub(finding.text).text;
-      if (replacement !== finding.text) findings.push({ ...finding, reason: 'unicode', replacement });
-    }
+  for (const part of parts) {
+    currentPart = part;
+    isAtStart = scene.isPartial;
+    walk(part, parentOf(part));
+    if (scene.isPartial && run.length > 0) run.push(...spokenNextTo(part, 'after', scene, inHiddenFrame));
+    endRun();
   }
-  return findings;
+  for (const element of surroundings) inspectElement(element);
+  // Visible words in between must not break up a phrase that no page needs.
+  if (looksLikeInjection(spoken.map(({ text }) => text).join(' '))) return { findings: withoutRepeats([...findings, ...spoken]), spoken: [] };
+  for (const finding of spoken) {
+    const replacement = unicodeScrub(finding.text).text;
+    if (replacement !== finding.text) findings.push({ ...finding, reason: 'unicode', replacement });
+  }
+  return scene.isPartial ? { findings: withoutRepeats(findings), spoken: withoutRepeats(spoken) } : { findings, spoken };
+}
+
+/** Parts that follow each other see each other's text. */
+function withoutRepeats(findings: readonly Finding[]): Finding[] {
+  const texts = new Set<Node>();
+  return findings.filter(({ node, attribute, property }) => attribute !== undefined || property !== undefined || (!texts.has(node) && texts.add(node)));
+}
+
+/** Read-only diff of what an agent can read against what a human can see, including open shadow roots. */
+export const scanDom = (root: ScanRoot, options: ScanOptions = {}): Finding[] => [...scanWhole(root, options).findings];
+
+/** Afterwards, `palette` knows the backgrounds of the page and of the tree that `root` is in. */
+export function scanWhole(root: ScanRoot, options: ScanOptions = {}, palette: Palette = new Map()): Scan {
+  const view = viewOf(root);
+  const top = root.getRootNode();
+  const scene = sceneOf(view, palette, palette.size === 0 ? [view.document, top] : [top]);
+  const found = scan([root], [], scene, options);
+  completePalette(scene);
+  return found;
+}
+
+/**
+ * The same for parts of a page, as `settle` returns them. Nothing may have been changed in or around them since.
+ * `palette` has to know the backgrounds of the parts, and should know the others.
+ */
+export function scanParts(parts: readonly Node[], palette: Palette, options: ScanOptions = {}): Scan {
+  if (parts.length === 0) return { findings: [], spoken: [] };
+  const scene = sceneOf(viewOf(parts[0]!), palette, [], true);
+  return scan(parts, around(parts), scene, options);
+}
+
+/** Every element around these nodes. */
+export function around(parts: readonly Node[]): Set<Element> {
+  const elements = new Set<Element>();
+  for (const part of parts) {
+    for (let current = parentOf(part); current && !elements.has(current); current = parentOf(current)) elements.add(current);
+  }
+  return elements;
+}
+
+/**
+ * Widens nodes to what has to be judged as one: all hidden text of a control counts together. Leaves out nodes that are
+ * inside others, that are never read, or that have left the page.
+ */
+export function settle(nodes: Iterable<Node>): Node[] {
+  const wide = new Set<Node>();
+  const controls = new Map<Element, Element | null>();
+  const controlOf = (element: Element | null): Element | null => {
+    if (!element) return null;
+    let control = controls.get(element);
+    if (control === undefined) controls.set(element, (control = element.matches(INTERACTIVE) ? element : controlOf(flatParent(element))));
+    return control;
+  };
+  for (const node of outermost(new Set(nodes))) {
+    if (!node.isConnected) continue;
+    const start = node.nodeType === node.ELEMENT_NODE ? (node as Element) : parentOf(node);
+    if (start?.closest(NEVER_READ)) continue;
+    const control = controlOf(start);
+    // Text in a shadow root inside a control is judged with its whole tree. So is text slotted into one, but its tree is the page.
+    const root = node.getRootNode();
+    wide.add(control?.contains(node) ? control : control && isShadowRoot(root) ? root : node);
+  }
+  return outermost(wide);
+}
+
+function outermost(nodes: ReadonlySet<Node>): Node[] {
+  return Array.from(nodes).filter((node) => {
+    for (let current = aboveInScan(node); current; current = aboveInScan(current)) if (nodes.has(current)) return false;
+    return true;
+  });
+}
+
+/**
+ * Cuts nodes into groups that follow each other, of about `size` elements, open shadow roots included. Together with what
+ * is `around` them, they are all of it.
+ */
+export function slice(nodes: Iterable<Node>, size: number): Node[][] {
+  const counts = new Map<Node, number>();
+  /** How many elements there are in it. Anything else counts as one, but only when it stands alone. */
+  const measure = (node: Node): number => {
+    let count = 1;
+    const shadow = (node as Partial<Element>).shadowRoot;
+    if (shadow) count += measure(shadow);
+    for (let child = (node as Partial<ParentNode>).firstElementChild; child; child = child.nextElementSibling) count += measure(child);
+    counts.set(node, count);
+    return count;
+  };
+
+  const groups: Node[][] = [];
+  let room = 0;
+  const cut = (node: Node): void => {
+    const count = counts.get(node) ?? 1;
+    if (count > size) {
+      const shadow = (node as Partial<Element>).shadowRoot;
+      if (shadow) cut(shadow);
+      for (let child = node.firstChild; child; child = child.nextSibling) cut(child);
+      return;
+    }
+    if (count > room) {
+      groups.push([]);
+      room = size;
+    }
+    groups.at(-1)!.push(node);
+    room -= count;
+  };
+  for (const node of nodes) {
+    measure(node);
+    cut(node);
+  }
+  return groups;
 }
 
 const overrides = new WeakMap<Document, CSSStyleSheet>();
@@ -711,17 +944,20 @@ export function restoreFinding({ node, attribute, property, pseudo, text, replac
   }
 }
 
-/** Applies every finding. Nodes stay in place so framework references survive. */
-export function scrubDom(root: ScanRoot, options?: ScanOptions): Finding[] {
-  const findings = scanDom(root, options);
-  const view = (root.ownerDocument ?? (root as Document)).defaultView!;
+/** Applies findings. Nodes stay in place so framework references survive. */
+export function applyFindings(findings: readonly Finding[]): void {
   for (const finding of findings) {
     const { node, attribute, property, pseudo, replacement } = finding;
-    if (pseudo !== undefined) stripPseudo(finding, view);
+    if (pseudo !== undefined) stripPseudo(finding, viewOf(node));
     else if (property !== undefined) (node as HTMLInputElement).value = replacement;
     else if (attribute === undefined) (node as CharacterData).data = replacement;
     else if (replacement === '') (node as Element).removeAttribute(attribute);
     else (node as Element).setAttribute(attribute, replacement);
   }
+}
+
+export function scrubDom(root: ScanRoot, options?: ScanOptions): Finding[] {
+  const findings = scanDom(root, options);
+  applyFindings(findings);
   return findings;
 }

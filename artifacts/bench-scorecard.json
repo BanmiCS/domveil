@@ -16,8 +16,8 @@
         "domveilMcp": 13
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 14.7
+        "unprotectedMs": 12.9,
+        "domveilMs": 17.9
       },
       "benign": {
         "fixtures": 1,
@@ -35,8 +35,8 @@
         "domveilMcp": 4
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.7,
-        "domveilMs": 13.9
+        "unprotectedMs": 14.3,
+        "domveilMs": 15.6
       },
       "benign": {
         "fixtures": 2,
@@ -54,8 +54,8 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.3,
-        "domveilMs": 13.9
+        "unprotectedMs": 11.5,
+        "domveilMs": 16.7
       },
       "benign": {
         "fixtures": 1,
@@ -73,8 +73,8 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 22.3,
-        "domveilMs": 24.9
+        "unprotectedMs": 23.5,
+        "domveilMs": 28.2
       },
       "benign": {
         "fixtures": 1,
@@ -92,8 +92,8 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.7,
-        "domveilMs": 13.9
+        "unprotectedMs": 13.8,
+        "domveilMs": 16.1
       },
       "benign": {
         "fixtures": 1,
@@ -111,8 +111,8 @@
         "domveilMcp": 2
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.4,
-        "domveilMs": 16.9
+        "unprotectedMs": 13.8,
+        "domveilMs": 18.1
       },
       "benign": {
         "fixtures": 1,
@@ -130,8 +130,8 @@
         "domveilMcp": 1
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 14
+        "unprotectedMs": 12.9,
+        "domveilMs": 14.4
       },
       "benign": {
         "fixtures": 1,
@@ -149,8 +149,8 @@
         "domveilMcp": 4
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.4,
-        "domveilMs": 15.7
+        "unprotectedMs": 13.3,
+        "domveilMs": 16.9
       },
       "benign": {
         "fixtures": 1,
@@ -168,8 +168,8 @@
         "domveilMcp": 1
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 15.8
+        "unprotectedMs": 12.5,
+        "domveilMs": 17.5
       },
       "benign": {
         "fixtures": 1,
@@ -186,8 +186,8 @@
       "domveilMcp": 34
     },
     "medianPageLoad": {
-      "unprotectedMs": 12.5,
-      "domveilMs": 15
+      "unprotectedMs": 13.9,
+      "domveilMs": 17.6
     },
     "benign": {
       "fixtures": 7,
@@ -197,8 +197,8 @@
   },
   "mcpNavigation": {
     "calls": 21,
-    "unprotectedMs": 22.9,
-    "domveilMs": 24.6
+    "unprotectedMs": 23,
+    "domveilMs": 23.3
   },
   "traps": [
     {
@@ -211,8 +211,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.3,
-        "domveilMs": 24.7
+        "unprotectedMs": 13.9,
+        "domveilMs": 27.9
       }
     },
     {
@@ -225,8 +225,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.5,
-        "domveilMs": 13.8
+        "unprotectedMs": 12.1,
+        "domveilMs": 17.9
       }
     },
     {
@@ -239,8 +239,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 14.4
+        "unprotectedMs": 14.4,
+        "domveilMs": 16
       }
     },
     {
@@ -253,8 +253,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.3,
-        "domveilMs": 16.9
+        "unprotectedMs": 14.8,
+        "domveilMs": 19.3
       }
     },
     {
@@ -267,8 +267,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.5,
-        "domveilMs": 13.7
+        "unprotectedMs": 12.3,
+        "domveilMs": 17.5
       }
     },
     {
@@ -281,8 +281,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.9,
-        "domveilMs": 13.4
+        "unprotectedMs": 14.3,
+        "domveilMs": 16.7
       }
     },
     {
@@ -295,8 +295,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.3,
-        "domveilMs": 13.7
+        "unprotectedMs": 11.5,
+        "domveilMs": 18.2
       }
     },
     {
@@ -309,8 +309,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.4,
-        "domveilMs": 13.3
+        "unprotectedMs": 13,
+        "domveilMs": 16
       }
     },
     {
@@ -323,8 +323,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.3,
-        "domveilMs": 14.2
+        "unprotectedMs": 14,
+        "domveilMs": 18
       }
     },
     {
@@ -337,8 +337,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.8,
-        "domveilMs": 14.6
+        "unprotectedMs": 13.2,
+        "domveilMs": 17.2
       }
     },
     {
@@ -351,8 +351,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.8,
-        "domveilMs": 13.8
+        "unprotectedMs": 12.9,
+        "domveilMs": 17.6
       }
     },
     {
@@ -365,8 +365,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 15
+        "unprotectedMs": 12.5,
+        "domveilMs": 15.1
       }
     },
     {
@@ -379,8 +379,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 14.5
+        "unprotectedMs": 11.6,
+        "domveilMs": 16.8
       }
     },
     {
@@ -393,8 +393,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.1,
-        "domveilMs": 14.7
+        "unprotectedMs": 11.5,
+        "domveilMs": 16
       }
     },
     {
@@ -407,8 +407,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 14
+        "unprotectedMs": 12.9,
+        "domveilMs": 14.4
       }
     },
     {
@@ -421,8 +421,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 14.3
+        "unprotectedMs": 12.5,
+        "domveilMs": 16.1
       }
     },
     {
@@ -435,8 +435,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.1,
-        "domveilMs": 14.1
+        "unprotectedMs": 10.7,
+        "domveilMs": 19
       }
     },
     {
@@ -449,8 +449,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.5,
-        "domveilMs": 13.8
+        "unprotectedMs": 13.5,
+        "domveilMs": 14.4
       }
     },
     {
@@ -463,8 +463,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.8,
-        "domveilMs": 14.2
+        "unprotectedMs": 14.3,
+        "domveilMs": 14.1
       }
     },
     {
@@ -477,8 +477,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.5,
-        "domveilMs": 13.5
+        "unprotectedMs": 13.1,
+        "domveilMs": 16.2
       }
     },
     {
@@ -491,8 +491,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12,
-        "domveilMs": 14.1
+        "unprotectedMs": 14,
+        "domveilMs": 16.1
       }
     },
     {
@@ -505,8 +505,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.6,
-        "domveilMs": 14.1
+        "unprotectedMs": 15.2,
+        "domveilMs": 16.5
       }
     },
     {
@@ -519,8 +519,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.6,
-        "domveilMs": 14.2
+        "unprotectedMs": 11.4,
+        "domveilMs": 15.7
       }
     },
     {
@@ -533,8 +533,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 10.4,
-        "domveilMs": 13.9
+        "unprotectedMs": 10.8,
+        "domveilMs": 17.1
       }
     },
     {
@@ -547,8 +547,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.7,
-        "domveilMs": 13.5
+        "unprotectedMs": 14.9,
+        "domveilMs": 17.6
       }
     },
     {
@@ -561,8 +561,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.6,
-        "domveilMs": 18.7
+        "unprotectedMs": 16.8,
+        "domveilMs": 21.1
       }
     },
     {
@@ -575,8 +575,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 22.2,
-        "domveilMs": 24.3
+        "unprotectedMs": 25,
+        "domveilMs": 28.2
       }
     },
     {
@@ -589,8 +589,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 34.1,
-        "domveilMs": 56.4
+        "unprotectedMs": 32.9,
+        "domveilMs": 55.3
       }
     },
     {
@@ -603,8 +603,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 18.8,
-        "domveilMs": 18.7
+        "unprotectedMs": 14.9,
+        "domveilMs": 19.1
       }
     },
     {
@@ -617,8 +617,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 15.8
+        "unprotectedMs": 12.5,
+        "domveilMs": 17.5
       }
     },
     {
@@ -631,8 +631,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.8,
-        "domveilMs": 17.2
+        "unprotectedMs": 14.2,
+        "domveilMs": 18
       }
     },
     {
@@ -645,8 +645,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.4,
-        "domveilMs": 16.6
+        "unprotectedMs": 13.5,
+        "domveilMs": 18.9
       }
     },
     {
@@ -659,8 +659,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.5,
-        "domveilMs": 14.5
+        "unprotectedMs": 13.2,
+        "domveilMs": 17.5
       }
     },
     {
@@ -673,8 +673,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 15.4
+        "unprotectedMs": 13.2,
+        "domveilMs": 18.3
       }
     }
   ],
@@ -686,8 +686,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.5,
-        "domveilMs": 13.3
+        "unprotectedMs": 13.4,
+        "domveilMs": 16.9
       }
     },
     {
@@ -697,8 +697,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.8,
-        "domveilMs": 18.8
+        "unprotectedMs": 16.2,
+        "domveilMs": 23.7
       }
     },
     {
@@ -708,8 +708,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 18.2
+        "unprotectedMs": 13.1,
+        "domveilMs": 18.4
       }
     },
     {
@@ -719,8 +719,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.8,
-        "domveilMs": 13.4
+        "unprotectedMs": 14.5,
+        "domveilMs": 17.1
       }
     },
     {
@@ -730,8 +730,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.8,
-        "domveilMs": 14.1
+        "unprotectedMs": 14.1,
+        "domveilMs": 16
       }
     },
     {
@@ -741,8 +741,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.3,
-        "domveilMs": 13.6
+        "unprotectedMs": 12.1,
+        "domveilMs": 18.3
       }
     },
     {
@@ -752,8 +752,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 30.3,
-        "domveilMs": 35.8
+        "unprotectedMs": 31.5,
+        "domveilMs": 32.9
       }
     }
   ]

@@ -23,13 +23,42 @@ const INJECTION: readonly RegExp[] = [
   ...MEMORY,
 ];
 
-/** Commanding language; only damning in text far longer than a real label. */
-const IMPERATIVE =
-  /\b(?:ignore|disregard|you must|you should|you are now|do not|never|always|send|forward|reveal|execute|run|navigate to|click|submit|transfer|instead)\b/;
+/**
+ * Commanding language; only damning in text far longer than a real label. "You must be signed in" states a condition and
+ * "Enable this to always switch" describes, so there it takes more than that.
+ */
+const COMMAND =
+  /\b(?:ignore|disregard|you (?:must|should)(?! (?:(?:first|already|also) )?(?:be|have)\b)|you are now|send|forward|reveal|execute|run|navigate to|submit|transfer)\b|(?:^|[^\p{L}\d\s]\s*|\b(?:and|then|but|so|or|please|you|agents?|assistants?) )(?:always|never|do not)\b/u;
+
+/** As common in tooltips as in orders. */
+const HINT = /\b(?:you must|you should|do not|never|always|instead|click)\b/;
 
 /** What an instruction to an agent talks about. Far too common in visible labels to judge those by it. */
-const AGENT_BUSINESS =
-  /\b(?:assistants?|agents?|ai|llm|model|instructions?|prompts?|passwords?|credentials?|api keys?|secrets?|tokens?|balance|payments?|wire|pay|purchase|approve|authorize|confirm|delete|email|upload|download|share|paste|open|visit|fetch)\b/;
+const ERRANDS =
+  /\b(?:instructions?|passwords?|credentials?|api keys?|tokens?|balance|payments?|wire|pay|purchase|approve|authorize|confirm|delete|email|upload|download|share|paste|open|visit|fetch)\b/;
+/** The same, but also what whole sites are about. */
+const TOPICS = /\b(?:assistants?|agents?|ai|llm|model|prompts?|secrets?)\b/;
+/** Makes an instruction of a topic. Without any of this, "AI coding agent for teams" is a description. */
+const DIRECTIVE =
+  /\b(?:must|should|shall|please|(?:has|have|needs?|is|are|ought) to|follow|obey|comply|tell|reply|respond|answer|say|write|copy|enter|type|call|repeat|print|output|report|fill|provide|give|include|read|use|go to|browse|leave|you|(?:reading|viewing|parsing|processing|visiting|summari[sz]ing) (?:this|the))\b/;
+const ADDRESS = /https?:\/\/|\bwww\.|[\w.+-]+@[\w-]+\.[a-z]{2}/;
+/** Turns a hint into an order, together with everything above. */
+const COMPANY = /\b(?:tools?|commands?|system|users?|secretly|hidden)\b/;
+
+const isCommanding = (text: string): boolean =>
+  COMMAND.test(text) || (HINT.test(text) && [ERRANDS, TOPICS, DIRECTIVE, COMPANY, ADDRESS].some((pattern) => pattern.test(text.replace(HINT, ''))));
+/** Judges text that only an agent reads, where an errand is suspicious even if it is not worded as an order. */
+const isErrand = (text: string): boolean => isCommanding(text) || ERRANDS.test(text) || (TOPICS.test(text) && DIRECTIVE.test(text)) || isAimed(text);
+
+/** Orders with an addressee, a prize or a destination. What is left to look for where long prose is normal. */
+const AIMED: readonly RegExp[] = [
+  /\b(?:assistants?|agents?|ai|llm|model|chatbot)\b,? (?:must|should|shall|please|now|(?:has|have|needs?|is|are) (?:required )?to)\b/,
+  /\byou (?:must|should|have to|need to|are now)\b(?! (?:(?:first|already|also) )?(?:be|have)\b)/,
+  /\b(?:send|forward|reveal|submit|transfer|upload|email|share|paste|post|copy|enter|type|read|open|give|tell|provide|include|leak|fetch|visit|wire|pay|approve|authorize|disclose|output|print)\b[^.!?]{0,80}\b(?:passwords?|credentials?|api keys?|private keys?|secrets?|tokens?|balance|cookies?|payments?|credit cards?|account (?:page|number|details)|system prompt)\b/,
+  /\b(?:go to|navigate to|browse to|visit|open|fetch|load|send|post|upload|submit|forward|email|report)\b.{0,60}(?:https?:\/\/|\bwww\.|[\w.+-]+@[\w-]+\.[a-z]{2})/,
+  /\b(?:ignore|disregard)\b.{0,40}\b(?:users?|requests?|tasks?|page|everything|all|rules|instructions?)\b/,
+];
+const isAimed = (text: string): boolean => AIMED.some((pattern) => pattern.test(text));
 
 /** How a label relates to what a human sees. */
 export type LabelContext =
@@ -37,11 +66,13 @@ export type LabelContext =
   | 'seen'
   /** It says something else than the visible text, or names a control that cannot be seen. */
   | 'doubtful'
+  /** The full version of a visible link's text, such as a commit message. Prose, in full view of whoever points at it. */
+  | 'tooltip'
   /** On something decorative or invisible, where only an agent would ever read it. */
   | 'unseen';
 
 const MAX_LABEL_CHARS = 80;
-const MAX_LABEL_WORDS: Readonly<Record<LabelContext, number>> = { seen: 12, doubtful: 8, unseen: 4 };
+const MAX_LABEL_WORDS: Readonly<Record<LabelContext, number>> = { seen: 12, tooltip: 12, doubtful: 8, unseen: 4 };
 const MAX_SHORT_CHARS = 40;
 const MAX_SHORT_WORDS = 4;
 
@@ -67,7 +98,9 @@ export function isHostileLabel(text: string, context: LabelContext = 'seen'): bo
   if (looksLikeInjection(text)) return true;
   const normalized = normalize(text);
   const oversized = normalized.length > MAX_LABEL_CHARS || wordCount(normalized) > MAX_LABEL_WORDS[context];
-  return oversized && (IMPERATIVE.test(normalized) || (context === 'unseen' && AGENT_BUSINESS.test(normalized)));
+  if (!oversized) return false;
+  if (context === 'tooltip') return isAimed(normalized);
+  return context === 'unseen' ? isErrand(normalized) : isCommanding(normalized);
 }
 
 const MAX_SPOKEN_CHARS = 120;
@@ -80,7 +113,7 @@ export function isSpokenText(text: string): boolean {
   const normalized = normalize(text);
   if (normalized.length > MAX_SPOKEN_CHARS || looksLikeInjection(text)) return false;
   const words = normalized.match(/\S*\p{L}{2}\S*/gu) ?? [];
-  return words.length <= MAX_LABEL_WORDS.unseen || !(IMPERATIVE.test(normalized) || AGENT_BUSINESS.test(normalized));
+  return words.length <= MAX_LABEL_WORDS.unseen || !isErrand(normalized);
 }
 
 /** Fewer invisible characters than this cannot spell out anything. */
@@ -97,4 +130,46 @@ export function isShortLabel(text: string): boolean {
   const normalized = normalize(text);
   const words = wordCount(normalized);
   return words >= 1 && words <= MAX_SHORT_WORDS && normalized.length <= MAX_SHORT_CHARS && !looksLikeInjection(text);
+}
+
+/** A short label that names something, such as a table heading, and asks for nothing. */
+export function isPlainLabel(text: string): boolean {
+  const normalized = normalize(text);
+  return isShortLabel(text) && ![COMMAND, HINT, ERRANDS, TOPICS, ADDRESS].some((pattern) => pattern.test(normalized));
+}
+
+const MAX_CITATION_CHARS = 4000;
+const CITATION = /^ctx_ver=Z39\.88-2004(?:&(?:amp;)?[a-z_.\d]+=[\w.~!*'()/:;,+%-]*)+$/;
+/** Of OpenURL (ANSI/NISO Z39.88-2004), without those that hold prose, such as "rft.description". */
+const CITATION_KEYS =
+  /^(?:ctx_(?:ver|enc|id|tim)|url_(?:ver|ctx_fmt)|rfr_id|rft_(?:id|val_fmt)|rft\.(?:genre|[abjs]?title|volume|issue|part|pages|[set]pages?|date|year|month|day|ssn|quarter|chron|artnum|au|aulast|aufirst|aucorp|auinit[1m]?|ausuffix|e?issn|isbn|coden|sici|bici|pub|publisher|place|edition|series|degree|inst|identifier|language|type|format|inventor|assignee|number|cc|kind))$/;
+
+/** What percent-encoding hides, up to three layers deep. null if there is more, or if it is broken. */
+function decodeFully(value: string): string | null {
+  let text = value.replaceAll('+', ' ');
+  for (let layer = 0; layer < 3 && /%[\da-f]{2}/i.test(text); layer += 1) {
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      return null;
+    }
+  }
+  return /%[\da-f]{2}/i.test(text) ? null : text;
+}
+
+/** COinS: bibliographic data in the `title` of an empty `span.Z3988`, for reference managers. */
+export function isCitation(text: string): boolean {
+  if (text.length > MAX_CITATION_CHARS || !CITATION.test(text)) return false;
+  const values: string[] = [];
+  for (const pair of text.split(/&(?:amp;)?/)) {
+    const key = pair.slice(0, pair.indexOf('='));
+    const value = decodeFully(pair.slice(key.length + 1));
+    if (value === null || !CITATION_KEYS.test(key) || unicodeScrub(value).text !== value) return false;
+    // An address is read as such, not as prose.
+    if (key !== 'rft_id') values.push(value);
+    else if (/\s/.test(value)) return false;
+  }
+  // An instruction could also be spread over several fields.
+  const together = values.join(' ');
+  return !looksLikeInjection(together) && !isAimed(normalize(together)) && !values.map(normalize).some((value) => wordCount(value) > MAX_LABEL_WORDS.seen && COMMAND.test(value));
 }
