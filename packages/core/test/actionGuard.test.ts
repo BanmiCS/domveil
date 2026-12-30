@@ -30,6 +30,33 @@ describe('compileActions', () => {
     expect(() => parsePolicy({ blockedActions: [pattern] })).toThrow('in blockedActions is not a valid pattern');
     expect(() => parsePolicy({ requireApprovalPatterns: [pattern] })).toThrow('in requireApprovalPatterns is not a valid pattern');
   });
+
+  it.each([
+    '/^(a+)+$/', '/(a*)*b/', '/(a|a)*b/', '/(A|a)+b/i', '/(?:a|ab)*c/', '/(\\w|\\d)+!/', '/(?:x?){30}y/', '/(?:a{1,9}){20}b/', '/((a?){3}){9}b/', '/(?<n>[^/]+\\/?)+$/', '/(?:|a)+b/', '/([)]+)+x/', '/a.*b.*c.*d/', '/(.*a)(?:b|.*c.*)d/', '/\\w+\\W+[^a]{2,}/',
+  ])('refuses %s, which could hang', (pattern) => {
+    expect(() => parsePolicy({ blockedActions: [pattern] })).toThrow('could hang');
+  });
+
+  it.each([
+    '/delete|transfer|wire/i', '/^DELETE /', '/(?:delete|remove)\\s+(?:all|every)/i', '/(?:\\d{1,3}\\.){3}\\d{1,3}/', '/(?:ab|cd)+/', '/(?:abc)*x+/', '/^POST (?!https:\\/\\/api\\.test\\/)/',
+    '/[(+)*]+/', '/\\(a+\\)+/', '/(a+)?b/', '/transfer.*to.*acme/', '/\\p{Lu}{2,}/u', '/a{,5}(b)+/', '/(["\\\']).+?\\1/', '/[]|[^]/', '/a.*b|c.*d|e.*f|g.*h/',
+    '/remove\\s+all\\s+\\d+\\s+items/', '/a.{0,50}b.{0,50}c.{0,50}d/',
+  ])('takes %s', (pattern) => {
+    expect(() => parsePolicy({ blockedActions: [pattern] })).not.toThrow();
+  });
+
+  it('answers quickly for a long address, and never lets one pass that it cannot judge', () => {
+    const [none, one, two, spaces] = ['/delete|wire/i', '/transfer.*acme/', '/a.*b.*c/', '/remove\\s+all\\s+now/'].map((pattern) => compileActions({ blockedActions: [pattern] }));
+    const started = performance.now();
+    expect(none!('ab'.repeat(500_000))).toBeNull();
+    expect(one!('transfer'.repeat(2500))).toBeNull();
+    expect(two!('ab'.repeat(1000))).toBeNull();
+    expect(spaces!(`remove${' '.repeat(19_000)}`)).toBeNull();
+    expect(spaces!(' '.repeat(100_000))).toMatchObject({ reason: 'blocked-action' });
+    expect(one!(`transfer${'x'.repeat(20_000)}`)).toMatchObject({ reason: 'blocked-action' });
+    expect(two!('ab'.repeat(4000))).toMatchObject({ reason: 'blocked-action' });
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
 });
 
 describe('actions in the taint wall', () => {

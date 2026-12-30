@@ -230,7 +230,7 @@ Two lists in the policy stop actions by what they do, tainted or not and on trus
 }
 ```
 
-`/…/i` is a regular expression, anything else is text to look for. Each pattern is compared with page loads and state-changing requests, as `METHOD url`, with the name of the tool, and with what a click or submit aims at: the agent's description and the label that the page itself gives the button. Text that is only typed is not compared. Domveil has nobody to ask, so an action that needs approval is refused with an explanation, and the user can do it themselves or change the policy.
+`/…/i` is a regular expression, anything else is text to look for. An expression that could hang on a long address, such as `/(a+)+/`, is refused with a hint at a simpler one, and one with an open-ended repeat such as `.*` counts as a match for text that is too long to try: over 20,000 characters, or 2,000 if it has two. Each pattern is compared with page loads and state-changing requests, as `METHOD url`, with the name of the tool, and with what a click or submit aims at: the agent's description and the label that the page itself gives the button. Text that is only typed is not compared. Domveil has nobody to ask, so an action that needs approval is refused with an explanation, and the user can do it themselves or change the policy.
 
 ## Policy
 
@@ -406,7 +406,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **1674/1674 unit tests**, **307/307 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **1733/1733 unit tests**, **307/307 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |

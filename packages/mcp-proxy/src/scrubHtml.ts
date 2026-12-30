@@ -88,8 +88,10 @@ const FONT_SIZES: Readonly<Record<string, number>> = { 'xx-small': 9, 'x-small':
 const isInteractive = matcherOf(INTERACTIVE)!;
 const isDecorative = matcherOf(DECORATIVE)!;
 
-const escapeText = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\u00A0', '&nbsp;');
-const escapeAttribute = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('\u00A0', '&nbsp;');
+const ENTITIES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\u00A0': '&nbsp;' };
+const escapeText = (text: string): string => text.replace(/[&<>\u00A0]/g, (char) => ENTITIES[char]!);
+/** For values in double quotes, where "<" and ">" are ordinary. */
+const escapeAttribute = (text: string): string => text.replace(/[&"\u00A0]/g, (char) => ENTITIES[char]!);
 
 function parseColor(value: string): Rgba | null {
   const text = value.trim().toLowerCase();

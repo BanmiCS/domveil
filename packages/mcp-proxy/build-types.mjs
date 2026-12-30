@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 
 const CORE = '@domveil/core';
 const IMPORT = /(import|export) (type )?\{([^}]*)\} from '([^']+)';/g;
+const DECLARATION = /^export (?:declare )?(?:type|interface|const|function|class) ([\w$]+)/gm;
 /** Anything else that names a module, such as import("x"), "export *" or a reference to types. */
 const OTHER = /\bimport\(|\bexport \*|\bimport [^{;]*from|\/\/\/ *<reference/;
 
@@ -23,11 +24,12 @@ export function buildTypes(root, dist) {
     const core = join(out, 'core');
     const coreFiles = readdirSync(core).filter((name) => name.endsWith('.d.ts'));
 
+    const declared = new Map();
+    for (const file of coreFiles) for (const [, name] of readFileSync(join(core, file), 'utf8').matchAll(DECLARATION)) declared.set(name, basename(file, '.d.ts'));
     const homeOf = (name) => {
-      const declares = new RegExp(`^export (?:declare )?(?:type|interface|const|function|class) ${name}\\b`, 'm');
-      const home = coreFiles.find((file) => declares.test(readFileSync(join(core, file), 'utf8')));
-      if (!home) throw new Error(`no declaration of ${name} in ${CORE}`);
-      return home.replace(/\.d\.ts$/, '');
+      const home = declared.get(name);
+      if (home === undefined) throw new Error(`no declaration of ${name} in ${CORE}`);
+      return home;
     };
 
     const written = new Set();

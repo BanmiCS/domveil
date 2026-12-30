@@ -44,6 +44,8 @@ export function linkFrames(onChange: () => void): FrameLink {
   const pending = new Set<HTMLElement>();
   const covered = new Map<HTMLElement, { readonly value: string; readonly priority: string; readonly hadStyle: boolean }>();
 
+  // Frames of any origin may report, and only about themselves: the answer goes to the window that sent this.
+  // nosemgrep: javascript.browser.security.insufficient-postmessage-origin-validation.insufficient-postmessage-origin-validation -- no origin to expect; only a constant is read, and it only affects the frame that sent it
   window.addEventListener(
     'message',
     (event) => {
@@ -79,6 +81,7 @@ export function linkFrames(onChange: () => void): FrameLink {
     // Timers never fire in a scriptless document.
     const wait = (): void => void (isScriptless() ? requestIdleCallback(giveUp, { timeout: ANSWER_WAIT_MS }) : setTimeout(giveUp, ANSWER_WAIT_MS));
     wait();
+    // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration -- a frame cannot know the origin of its parent; this is a constant, and the port only says whether the frame is hidden
     window.parent.postMessage(HELLO, '*', [port2]);
     // The next document in this frame may take a while to report, and this one does not speak for it.
     window.addEventListener('pagehide', () => port1.postMessage(false));

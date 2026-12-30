@@ -38,6 +38,12 @@ describe('the honeypot', () => {
   });
 });
 
+it('escapes what it writes again', () => {
+  const { html } = scrubHtml(`<p title="&quot;a&quot; &amp;lt; <b>&nbsp;\u{E0041}">1 &lt; 2 &amp;amp; "3" &gt; 0&nbsp;\u{E0041}</p>`);
+  expect(html).toContain('title="&quot;a&quot; &amp;lt; <b>&nbsp;"');
+  expect(html).toContain('>1 &lt; 2 &amp;amp; "3" &gt; 0&nbsp;</p>');
+});
+
 describe('finds text that nobody sees', () => {
   it.each<[string, string, string]>([
     ['opacity on an ancestor', `<div style="opacity:.01"><section><p>${HOSTILE}</p></section></div>`, 'transparent'],

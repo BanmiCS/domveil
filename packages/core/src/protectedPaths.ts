@@ -113,21 +113,59 @@ export function normalizePath(path: string, cwd = ''): string {
   return `${absolute.startsWith('/') ? '/' : ''}${parts.join('/')}`;
 }
 
+type Test = (char: string) => boolean;
+
+/** What is in the brackets of a shell pattern, such as "a-z", "!a" or "[:alpha:]". */
+function bracket(content: string): Test {
+  const isNegated = /^[!^]/.test(content);
+  const list = isNegated ? content.slice(1) : content;
+  // Named classes depend on the language of the shell, so they could be anything.
+  if (/\[[:.=]/.test(list)) return () => true;
+  const ranges = Array.from(list.matchAll(/([^])-([^])|([^])/g), ([, from, to, only]) => [from ?? only!, to ?? only!] as const);
+  return (char) => ranges.some(([from, to]) => from <= char && char <= to) !== isNegated;
+}
+
+/** The parts of a shell pattern, where null is "*". Undefined if a "[" is unfinished. */
+function parseGlob(segment: string): readonly (Test | null)[] | undefined {
+  const parts: (Test | null)[] = [];
+  // A "]" right at the start belongs to the list.
+  for (const [part, list] of segment.matchAll(/\*+|\[([!^]?\]?(?:\[:[^:\]]*:\]|\[\.[^.\]]*\.\]|\[=[^=\]]*=\]|[^\]])*)\]|[^]/g)) {
+    if (part === '[') return undefined;
+    if (part.startsWith('*')) parts.push(null);
+    else if (list !== undefined) parts.push(bracket(list));
+    else parts.push(part === '?' ? () => true : (char) => char === part);
+  }
+  return parts;
+}
+
+/** Only ever goes back to the last "*", so the time it takes cannot explode. */
+function matchesGlob(parts: readonly (Test | null)[], name: string): boolean {
+  let part = 0;
+  let star = -1;
+  let resume = 0;
+  for (let at = 0; at < name.length; ) {
+    const test = parts[part];
+    if (test === null) {
+      star = part++;
+      resume = at;
+    } else if (test?.(name[at]!)) {
+      part++;
+      at++;
+    } else if (star >= 0) {
+      part = star + 1;
+      at = ++resume;
+    } else return false;
+  }
+  return parts.slice(part).every((rest) => rest === null);
+}
+
 /** How a segment compares to a name: exactly, or as a shell pattern, where "*" never stands for a leading dot. */
 function matcher(segment: string, isPattern: boolean): (name: string) => boolean {
-  if (!isPattern || !/[*?[]/.test(segment)) return (name) => name === segment;
-  // Too many to try, and nobody writes that by accident.
-  if ((segment.match(/\*+/g) ?? []).length > 6) return () => true;
-  const source = segment.replace(/\[!/g, '[^').replace(/[.+^${}()|\\]/g, (char) => `\\${char}`).replace(/\\\^(?=[^\]]*\])/g, '^').replace(/\*+/g, '.*').replace(/\?/g, '.');
-  try {
-    const pattern = new RegExp(`^${source}$`, 's');
-    // "*.json" stands for every such file, so a plain name needs more of a hint than that.
-    const hints = /^[^*?[]{2}/.test(segment);
-    return (name) => (name.startsWith('.') ? /^[.[]/.test(segment) : hints) && pattern.test(name);
-  } catch {
-    // An unfinished "[" stands for itself.
-    return (name) => name === segment;
-  }
+  const parts = isPattern && /[*?[]/.test(segment) ? parseGlob(segment) : undefined;
+  if (!parts) return (name) => name === segment;
+  // "*.json" stands for every such file, so a plain name needs more of a hint than that.
+  const hints = /^[^*?[]{2}/.test(segment);
+  return (name) => (name.startsWith('.') ? /^[.[]/.test(segment) : hints) && matchesGlob(parts, name);
 }
 
 function matches(segments: readonly ((name: string) => boolean)[], names: readonly string[], rule: Rule): boolean {

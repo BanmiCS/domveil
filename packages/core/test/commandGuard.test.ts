@@ -306,3 +306,23 @@ it('protectedPath names the rule, never the path', () => {
   expect(protectedPath('')).toBeNull();
   expect(protectedPath('/')).toBeNull();
 });
+
+describe('shell patterns', () => {
+  it.each([
+    '~/.ss[h]/x', '~/.s?h/x', '~/.[s]*/x', '~/.s*[!x]/x', '~/.s[^a]h/x', '~/.s[a-z]h/x', '~/.a*w*s*/x', '~/.*s*s*h*/x',
+    // "]" is in the list if it comes first, and a named class can be any of its characters.
+    '~/.ss[]h]/x', '~/.ss[!]a]/x', '~/.ss[[:alpha:]]/x', '~/.s[[:lower:]_]h/x', '~/.ss[[=h=]]/x', '~/.ss[[.h.]]/x',
+  ])('%s can be .ssh or .aws', (path) => {
+    expect(protectedPath(path, { isPattern: true })?.rule).toMatch(/^\.(?:ssh|aws)$/);
+  });
+
+  it.each(['~/.ss[a-g]/x', '~/.ss[!h]/x', '~/.ss[^a-z]/x', '~/.s?/x', '~/.ss[h/x', '~/*.json', '~/.ssh?/x', '~/a*b*c*d*e*f*g*h/x', '~/.a+w+s/x'])('%s cannot', (path) => {
+    expect(protectedPath(path, { isPattern: true })).toBeNull();
+  });
+
+  it('does not take long for a pattern full of stars', () => {
+    const started = performance.now();
+    expect(protectedPath(`${`.${'*s'.repeat(120)}/`.repeat(200)}x`, { isPattern: true })).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});

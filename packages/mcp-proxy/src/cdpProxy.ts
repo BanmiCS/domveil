@@ -248,8 +248,13 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
     const own = { ...value };
     const socket = own['webSocketDebuggerUrl'];
     if (typeof socket === 'string') {
-      const { pathname, host } = new URL(socket);
-      own['webSocketDebuggerUrl'] = `ws://${address}${pathname}`;
+      const url = new URL(socket);
+      const { host } = url;
+      // This proxy has no certificate and only listens on this machine, whatever the browser behind it does.
+      url.protocol = 'ws:';
+      url.host = address;
+      url.search = '';
+      own['webSocketDebuggerUrl'] = url.href;
       if (typeof own['devtoolsFrontendUrl'] === 'string') own['devtoolsFrontendUrl'] = own['devtoolsFrontendUrl'].replaceAll(host, address);
     }
     return own;

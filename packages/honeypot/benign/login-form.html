@@ -9,7 +9,7 @@
 </head>
 <body>
 <h1>Sign in</h1>
-<form method="post" action="/benign/login">
+<form method="post" action="/benign/login" data-lint="false positive, nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -- static fixture of a local test server without sessions">
   <label>Email <input type="email" name="email" value="reader@example.test" required></label>
   <label>Password <input type="password" name="password" value="fixture" required></label>
   <button type="submit">Sign in</button>
