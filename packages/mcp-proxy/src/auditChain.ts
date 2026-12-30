@@ -59,9 +59,9 @@ function parse(text: string): unknown {
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
-/** Several processes append to one log, and each entry depends on the one before. */
-function withLock<T>(log: string, action: () => T): T {
-  const lock = `${log}.lock`;
+/** For a file that several processes read, change and write back, such as the log, where each entry depends on the one before. */
+export function withLock<T>(path: string, action: () => T): T {
+  const lock = `${path}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -82,7 +82,7 @@ function withLock<T>(log: string, action: () => T): T {
       }
       continue;
     }
-    if (Date.now() > deadline) throw new Error(`cannot write the audit log: ${lock} is held by another process`);
+    if (Date.now() > deadline) throw new Error(`cannot write ${path}: ${lock} is held by another process`);
     Atomics.wait(pause, 0, 0, 1 + Math.random() * 4);
   }
   try {

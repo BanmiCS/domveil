@@ -21,6 +21,8 @@ const KINDS: Readonly<Record<StrippedKind, true>> = {
   'hostile-label': true,
   'pseudo-content': true,
   unicode: true,
+  'form-value': true,
+  clipboard: true,
   'webmcp-tool': true,
   'webmcp-output': true,
 };

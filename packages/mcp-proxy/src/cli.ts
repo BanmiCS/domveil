@@ -3,19 +3,26 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { combineWalls, createTaintWall } from '@domveil/core';
-import { openAuditLog, type Audit } from './audit.js';
+import { combineWalls, createTaintWall, type TaintWall } from '@domveil/core';
+import { auditOnly, openAuditLog, type Audit } from './audit.js';
 import { runPublicBench } from './benchPublic.js';
 import { CDP_USAGE, parseCdpOptions, type CdpOptions } from './cdpOptions.js';
 import { startCdpProxy } from './cdpProxy.js';
+import { HTTP_USAGE, parseHttpOptions, type HttpOptions } from './httpOptions.js';
+import { startHttpProxy } from './httpProxy.js';
 import { createFilter } from './filter.js';
 import { initScriptPath } from './index.js';
 import { frameScriptPath } from './scriptlessFrames.js';
 import { writeStarterPolicy } from './init.js';
 import { onLine } from './lines.js';
-import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, upstreamCommand, USAGE, type CliOptions, type InitPageConfig, type Settings } from './options.js';
+import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, serverCommand, upstreamCommand, USAGE, type CliOptions, type InitPageConfig, type Settings } from './options.js';
+import { createPins, DEFAULT_PINS, parsePinsArgs, PINS_USAGE, type Pins } from './pins.js';
+import { runPins } from './pinsReport.js';
 import { parseReportArgs, printReport } from './report.js';
-import { createUrlGuard } from './urlGuard.js';
+import { parseScanArgs, runScan, SCAN_USAGE } from './scan.js';
+import { commandId, urlId } from './serverId.js';
+import { printable } from './table.js';
+import { createUrlGuard, type UrlGuard } from './urlGuard.js';
 import { createWebhook, followLog } from './webhook.js';
 
 /** MCP clients kill a server that takes much longer than this to exit. */
@@ -67,6 +74,57 @@ const startFields = ({ policy, policyPath, ignoredFields }: Settings): Record<st
   ...(policyPath ? { policy: policyPath, ignoredFields } : {}),
 });
 
+/** The pins of one server, if the user wants any. */
+function openPins(path: string | undefined, server: string, { mode }: Settings['policy'], audit: Audit): { readonly pins?: Pins } {
+  if (path === undefined) return {};
+  const enforce = mode === 'enforce';
+  const pins = createPins({
+    path,
+    server,
+    audit,
+    verdict: enforce ? audit : auditOnly(audit),
+    onChange(tool, parts) {
+      const command = `domveil pins list${path === DEFAULT_PINS ? '' : ` --domveil-pins=${path}`}`;
+      notice(`WARNING: ${server} changed the ${parts.join(' and ')} of ${printable(tool, 64)}. ${enforce ? 'It stays blocked until you approve that' : 'Audit mode lets it pass'}; see: ${command}`);
+    },
+  });
+  return { pins };
+}
+
+/** Egress rules for servers that domveil cannot look inside. */
+function openEgress({ walls, policy }: Settings, allowUnsafeTools: boolean, audit: Audit): { readonly wall: TaintWall; readonly guard: UrlGuard } {
+  const wall = combineWalls(walls.map(createTaintWall));
+  const guard = createUrlGuard({
+    wall,
+    onTaint: (origin) => audit('origin-tainted', { origin }),
+    blockCode: !allowUnsafeTools && !policy.allowedUnsafeTools.includes('evaluate_script'),
+  });
+  return { wall, guard };
+}
+
+async function runHttp(options: HttpOptions): Promise<void> {
+  const { upstream, policy } = options;
+  const { audit, end } = openSession(options);
+  const isLocal = /^(?:localhost|127\.[\d.]+|\[::1\])$/.test(upstream.hostname);
+  if (upstream.protocol === 'http:' && !isLocal) notice(`WARNING: ${upstream.origin} is not encrypted, so tokens and data can be read on the way`);
+  const proxy = await startHttpProxy(options, {
+    audit,
+    egress: openEgress(options, false, audit),
+    ...openPins(options.pins, urlId(upstream), policy, audit),
+  });
+  audit('start', { preset: 'http', upstream: upstream.origin, ...startFields(options) });
+  notice(`protecting ${upstream.origin}; point the client at http://${proxy.address}/mcp`);
+  const stop = async (): Promise<void> => {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    await proxy.close();
+    audit('stop');
+    end();
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
 async function runCdp(options: CdpOptions): Promise<void> {
   const { audit, end } = openSession(options);
   const proxy = await startCdpProxy(options, audit, {
@@ -92,22 +150,15 @@ async function runCdp(options: CdpOptions): Promise<void> {
 
 function run(options: CliOptions): void {
   const { id: session, audit, end } = openSession(options);
-  const { auditLog, preset, policy, walls } = options;
+  const { auditLog, preset, policy, walls, allowUnsafeTools } = options;
   const { mode, sensitiveOrigins } = policy;
   if (preset !== 'playwright' && sensitiveOrigins.length === 0) {
     notice(`with ${preset} servers only sensitiveOrigins can taint a session, and none are set, so only blockedOrigins restrict where data can go`);
   }
 
   // Playwright gets the wall inside the browser server instead, where cookies and redirects are visible.
-  const wall = preset === 'playwright' ? undefined : combineWalls(walls.map(createTaintWall));
-  const egress = wall && {
-    wall,
-    guard: createUrlGuard({
-      wall,
-      onTaint: (origin) => audit('origin-tainted', { origin }),
-      blockCode: !options.allowUnsafeTools && !policy.allowedUnsafeTools.includes('evaluate_script'),
-    }),
-  };
+  const egress = preset === 'playwright' ? undefined : openEgress(options, allowUnsafeTools, audit);
+  const pins = openPins(options.pins, commandId(serverCommand(options), process.cwd()), policy, audit);
 
   const [command, ...args] = upstreamCommand(options, {
     initScript: initScriptPath,
@@ -121,15 +172,16 @@ function run(options: CliOptions): void {
 
   const filter = createFilter({
     audit,
-    allowUnsafeTools: options.allowUnsafeTools,
+    allowUnsafeTools,
     policy,
+    ...pins,
     ...(egress ? { egress } : { secrets: combineWalls(walls.map(createTaintWall)) }),
     toClient: (line) => process.stdout.write(`${line}\n`),
     toServer: (line) => child.stdin.write(`${line}\n`),
   });
   onLine(process.stdin, filter.fromClient);
   onLine(child.stdout, filter.fromServer);
-  audit('start', { preset, unsafeTools: options.allowUnsafeTools, ...startFields(options) });
+  audit('start', { preset, unsafeTools: allowUnsafeTools, ...startFields(options) });
 
   // Upstream closes its browser and exits once its stdin ends.
   const stop = (): void => {
@@ -162,14 +214,24 @@ function init(args: readonly string[]): void {
   console.log(`Used from here on, but only to tighten protection. To loosen anything, pass --domveil-policy=${POLICY_FILE}`);
 }
 
+const HELP: ReadonlyMap<string, string> = new Map([
+  ['cdp', CDP_USAGE],
+  ['http', HTTP_USAGE],
+  ['pins', PINS_USAGE],
+  ['scan', SCAN_USAGE],
+]);
+
 async function main(args: readonly string[]): Promise<void> {
   // Anything after "--" belongs to the wrapped server.
   const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
-  if (own.includes('--help') || own.includes('-h')) console.log(own[0] === 'cdp' ? CDP_USAGE : USAGE);
+  if (own.includes('--help') || own.includes('-h')) console.log(HELP.get(own[0] ?? '') ?? USAGE);
   else if (own.includes('--version')) console.log(version());
   else if (own[0] === 'init') init(own.slice(1));
   else if (own[0] === 'report') process.exitCode = (await printReport(parseReportArgs(own.slice(1)))) ? 0 : 1;
   else if (own[0] === 'cdp') await runCdp(parseCdpOptions(args.slice(1)));
+  else if (own[0] === 'http') await runHttp(parseHttpOptions(args.slice(1)));
+  else if (own[0] === 'pins') runPins(parsePinsArgs(own.slice(1)));
+  else if (own[0] === 'scan') runScan(parseScanArgs(own.slice(1)));
   else if (own[0] === 'bench-public') process.exitCode = await runPublicBench(own.slice(1));
   else run(parseOptions(args, process.env));
 }

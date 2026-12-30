@@ -13,7 +13,7 @@
 To protect AI browser agents and users from hidden prompt injections, the domveil Chrome extension processes the following data **strictly in memory or in local Chrome storage on your device**:
 
 1. **Page DOM Content (In-Memory Only):**
-   - At `document_start` across `http://` and `https://` frames, domveil inspects computed visibility styles, Shadow DOM roots, ARIA attributes, HTML comments, and invisible Unicode characters to strip hidden prompt-injection payloads.
+   - At `document_start` across `http://` and `https://` frames, domveil inspects computed visibility styles, Shadow DOM roots, ARIA attributes, the text of hidden form fields and copy buttons, HTML comments, and invisible Unicode characters to strip hidden prompt-injection payloads.
    - Stripped text is held only in that tab's in-page memory while the page remains open, so that it can be restored if an element becomes visible or you switch protection off. It never leaves the page, and it is cleared with the page when the tab navigates away or closes (Chrome may keep a page you just left in memory for a short time so that the Back button is instant). Only aggregated per-frame category counts (e.g., `Zero-size font: 1`) and scan duration in milliseconds are passed to the extension's background service worker to update the toolbar badge and popup.
 2. **Cookie Metadata Flag (`httpOnly` Only):**
    - domveil calls `chrome.cookies.getAll({ url })` solely to check whether the visited origin has at least one cookie with `httpOnly === true`, indicating an authenticated ("tainted") session.

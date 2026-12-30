@@ -49,7 +49,7 @@ async function connect(info: TestInfo, policy: object | undefined, args: readonl
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [DOMVEIL_CLI, `--domveil-audit-log=${log}`, ...(policy ? [`--domveil-policy=${policyPath}`] : []), ...args, '--', process.execPath, MOCK_SERVER],
+      args: [DOMVEIL_CLI, `--domveil-audit-log=${log}`, `--domveil-pins=${info.outputPath('pins.json')}`, ...(policy ? [`--domveil-policy=${policyPath}`] : []), ...args, '--', process.execPath, MOCK_SERVER],
       cwd: info.outputPath(),
       env: { ...getDefaultEnvironment(), MOCK_CALLS: calls },
       stderr: 'ignore',

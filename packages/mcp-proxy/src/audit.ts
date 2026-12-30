@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { mapStrings, redactSecrets, type Severity } from '@domveil/core';
+import { mapStrings, redactSecrets, type EgressBlock, type Severity } from '@domveil/core';
 import { appendChained, type ChainLink } from './auditChain.js';
 
 export type AuditFields = Readonly<Record<string, unknown>>;
@@ -21,6 +21,8 @@ export interface AuditEntry extends AuditFields {
 /** Events not listed are "info". A verdict keeps its severity in audit mode, where it carries `enforced: false`. */
 const SEVERITY: Readonly<Record<string, Severity>> = {
   'call-blocked': 'block',
+  'action-blocked': 'block',
+  'tool-rug-pull': 'block',
   'tool-quarantined': 'block',
   'egress-blocked': 'block',
   'webmcp-blocked': 'block',
@@ -52,6 +54,12 @@ export function openAuditLog(path: string, session: string, canaries: readonly s
     if (isFile) appendChained(path, clean);
     else appendFileSync(path, `${JSON.stringify(clean)}\n`);
   };
+}
+
+/** Fields of a request that the wall stopped, under the event it belongs to. */
+export function logEgress(log: Audit, { reason, destination, method, secrets, pattern }: EgressBlock & { readonly method: string }): void {
+  if (pattern !== undefined) log('action-blocked', { reason, destination, method, pattern });
+  else log('egress-blocked', { reason, destination, method, secrets });
 }
 
 /** Marks verdicts that were only logged. */

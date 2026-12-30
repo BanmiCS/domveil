@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DEFAULT_PINS } from './pins.js';
 import { compileOrigins, DEFAULT_POLICY, parsePolicy, parseWebhook, tightenPolicy, type Policy, type TaintWallOptions } from '@domveil/core';
 
 /** `generic` is any stdio MCP server; only what crosses stdio can be guarded there. */
@@ -20,6 +21,8 @@ export interface CliOptions {
   readonly ignoredFields: readonly string[];
   /** Where the policy came from, when there was a file. */
   readonly policyPath?: string;
+  /** File that remembers the tools of each server; unset with `--domveil-no-pin`. */
+  readonly pins?: string;
   /** Path to a pinned cli.js for the preset; npx fetches the latest release when unset. */
   readonly server?: string;
   /** Upstream command given after `--`. */
@@ -52,6 +55,9 @@ export interface Settings {
 export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
        domveil [domveil options] -- <command> [args]   wrap any stdio MCP server
        domveil cdp --upstream <url> [options]          protect any DevTools client; see domveil cdp --help
+       domveil http --upstream <url> [options]         protect a remote MCP server; see domveil http --help
+       domveil scan [--config <path>] [--json]         look for unprotected MCP servers in your client configs
+       domveil pins list | approve | reset             review tools that changed; see domveil pins --help
        domveil init [--force]                          write a starter ${POLICY_FILE}
        domveil report [--log <path>] [--json]          summarize the audit log
        domveil report --verify [--log <path>]          check its hash chain; exits 1 if it was changed
@@ -65,6 +71,8 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
   --domveil-sensitive-origins=<a;b>     origins that taint the session on any visit
   --domveil-trusted-origins=<a;b>       origins that may always receive data, e.g. your identity provider
   --domveil-server=<path>               run this cli.js instead of fetching the preset's latest release with npx
+  --domveil-pins=<path>                 where tools are pinned (default: ~/.domveil/tool-pins.json)
+  --domveil-no-pin                      do not block tools that changed since they were first offered
   --domveil-allow-unsafe-tools          expose tools that run arbitrary code and bypass the firewall
   --version                             print the domveil version
 
@@ -127,8 +135,9 @@ function vetConfigFile(path: string): void {
 }
 
 const VALUE_FLAGS = new Set(
-  ['audit-log', 'sensitive-origins', 'trusted-origins', 'server', 'preset', 'policy', 'webhook'].map((name) => `--domveil-${name}`),
+  ['audit-log', 'sensitive-origins', 'trusted-origins', 'server', 'preset', 'policy', 'webhook', 'pins'].map((name) => `--domveil-${name}`),
 );
+const SWITCHES = new Set(['--domveil-allow-unsafe-tools', '--domveil-no-pin']);
 
 const PACKAGES: Readonly<Record<Exclude<Preset, 'generic'>, string>> = {
   playwright: '@playwright/mcp',
@@ -148,12 +157,14 @@ function parsePreset(value: string): Preset {
   throw new Error(`--domveil-preset must be playwright, chrome-devtools or generic, not "${value}"`);
 }
 
-const wallOptions = ({ sensitiveOrigins, trustedOrigins, blockedOrigins, allowedSecrets, canaries }: Policy): TaintWallOptions => ({
+const wallOptions = ({ sensitiveOrigins, trustedOrigins, blockedOrigins, allowedSecrets, canaries, blockedActions, requireApprovalPatterns }: Policy): TaintWallOptions => ({
   sensitiveOrigins,
   trustedOrigins,
   blockedOrigins,
   allowedSecrets,
   canaries,
+  blockedActions,
+  requireApprovalPatterns,
 });
 
 function loadPolicy(path: string): Policy {
@@ -202,7 +213,7 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
     const inline = rest.length > 0 ? rest.join('=') : undefined;
     if (!flag.startsWith('--domveil-')) {
       passthrough.push(arg);
-    } else if (flag === '--domveil-allow-unsafe-tools' && inline === undefined) {
+    } else if (SWITCHES.has(flag) && inline === undefined) {
       veil.set(flag, 'true');
     } else if (VALUE_FLAGS.has(flag)) {
       const value = inline ?? own[(index += 1)];
@@ -231,11 +242,20 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
     allowUnsafeTools: veil.has('--domveil-allow-unsafe-tools'),
     sensitiveOrigins: policy.sensitiveOrigins,
     trustedOrigins: policy.trustedOrigins,
+    ...pinsPath(veil, cwd),
     preset,
     ...(server === undefined ? {} : { server: resolve(cwd, server) }),
     ...(command === undefined ? {} : { command }),
     passthrough,
   };
+}
+
+/** Where to keep pins, unless they are turned off. */
+export function pinsPath(veil: ReadonlyMap<string, string>, cwd: string): { readonly pins?: string } {
+  const path = veil.get('--domveil-pins');
+  if (!veil.has('--domveil-no-pin')) return { pins: path === undefined ? DEFAULT_PINS : resolve(cwd, path) };
+  if (path !== undefined) throw new Error('--domveil-pins and --domveil-no-pin contradict each other; use one');
+  return {};
 }
 
 /** Combines the `--domveil-*` options with the policy file. */
@@ -275,13 +295,20 @@ export function resolveSettings(veil: ReadonlyMap<string, string>, cwd: string):
   };
 }
 
+/** The wrapped server as the user configured it, without what domveil adds. */
+export function serverCommand({ command, preset, server, passthrough }: Pick<CliOptions, 'command' | 'preset' | 'server' | 'passthrough'>): readonly string[] {
+  return (
+    command ?? [
+      ...(server ? [process.execPath, server] : ['npx', '-y', `${PACKAGES[preset as keyof typeof PACKAGES]}@latest`]),
+      ...passthrough,
+    ]
+  );
+}
+
 /** The process to start. `scripts` are the files that `@playwright/mcp` loads to protect the browser. */
 export function upstreamCommand(options: CliOptions, scripts: { readonly initScript: string; readonly initPage: string }): string[] {
-  const { preset, server, passthrough, policy } = options;
-  const base = options.command ?? [
-    ...(server ? [process.execPath, server] : ['npx', '-y', `${PACKAGES[preset as keyof typeof PACKAGES]}@latest`]),
-    ...passthrough,
-  ];
+  const { preset, policy } = options;
+  const base = serverCommand(options);
   if (preset !== 'playwright') return [...base];
   return [
     ...base,

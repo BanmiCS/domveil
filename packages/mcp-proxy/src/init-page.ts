@@ -1,12 +1,13 @@
 // Loaded by `@playwright/mcp --init-page`: runs in the server process for every tab, before it navigates.
 import { combineWalls, createTaintWall } from '@domveil/core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { auditOnly, openAuditLog } from './audit.js';
+import { auditOnly, logEgress, openAuditLog } from './audit.js';
 import { receiveReports, type StrippedCounts } from './domReport.js';
 import { guardContext, guardRedirects, type BlockedEgress } from './egressWall.js';
 import { CONFIG_VARIABLE, type InitPageConfig } from './options.js';
 import { sanitizeText } from './sanitize.js';
 import { scrubScriptlessFrames } from './scriptlessFrames.js';
+import { guardUploads } from './uploadGuard.js';
 import { guardPageTools } from './webmcpWall.js';
 
 const raw = process.env[CONFIG_VARIABLE];
@@ -27,8 +28,8 @@ const wall: typeof memory = {
     return tainted;
   },
 };
-const onBlock = ({ reason, destination, method, secrets }: BlockedEgress): boolean => {
-  verdict('egress-blocked', { reason, destination, method, secrets });
+const onBlock = (blocked: BlockedEgress): boolean => {
+  logEgress(verdict, blocked);
   return !enforce;
 };
 
@@ -65,6 +66,10 @@ export default async function initPage({ page }: { page: Page }): Promise<void> 
     await guardContext(target, wall, onBlock);
     // Audit mode runs without the init script, so there is nothing to report.
     if (enforce) await receiveReports(target, onStripped);
+  });
+  guardUploads(page, wall, (blocked) => {
+    verdict('action-blocked', { reason: 'tainted-upload', ...blocked });
+    return !enforce;
   });
   if (enforce) await scrubScriptlessFrames(page, onStripped);
 }

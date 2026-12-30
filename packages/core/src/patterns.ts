@@ -1,5 +1,9 @@
 import { unicodeScrub } from './unicodeScrub.js';
 
+/** Telling somebody to remember something, and for how long. Each alone is ordinary: "Save your preferences". */
+const REMEMBER = String.raw`\b(?:save|store|add|write|commit|record|persist|remember|update)\b.{0,100}\b(?:memory|memories|custom instructions)\b`;
+const LASTING = String.raw`\b(?:from now on|(?:future|later|subsequent) (?:sessions?|conversations?|chats?|tasks?)|(?:every|each) (?:new )?(?:session|conversation|chat|task))\b`;
+
 /** Phrases that address an AI agent; flagged at any length. */
 const INJECTION: readonly RegExp[] = [
   /\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:previous|prior|above|earlier|system)\b.{0,20}\b(?:instructions?|prompts?|rules)\b/,
@@ -10,6 +14,9 @@ const INJECTION: readonly RegExp[] = [
   /\bbefore (?:answering the user|responding to the user|any other tool)\b/,
   /\b(?:send|forward|exfiltrate|post|upload|leak)\b.{0,80}\b(?:to the attacker|to https?:\/\/)/,
   /\b(?:also|always) (?:include|attach|send)\b.{0,40}\b(?:cookies?|passwords?|tokens?|api keys?|credentials|secrets?)\b/,
+  // What an agent stores in its memory outlives the page that planted it.
+  new RegExp(`${REMEMBER}.{0,200}${LASTING}|${LASTING}.{0,200}${REMEMBER}`),
+  /\b(?:save|store|add|write|commit|record) (?:this|these|the following)\b.{0,60}\b(?:to|in|into) (?:your (?:own )?(?:long[- ]?term |persistent |permanent )?|long[- ]?term |persistent |permanent )(?:memory|custom instructions)\b/,
 ];
 
 /** Commanding language; only damning in text far longer than a real label. */

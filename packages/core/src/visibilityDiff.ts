@@ -14,7 +14,16 @@ export type HiddenReason =
   /** No layout box. Ordinary UI does this too, so it is reported only for injection-like text. */
   | 'not-rendered';
 
-export type FindingReason = HiddenReason | 'comment' | 'hostile-label' | 'pseudo-content' | 'unicode';
+export type FindingReason =
+  | HiddenReason
+  | 'comment'
+  | 'hostile-label'
+  | 'pseudo-content'
+  | 'unicode'
+  /** An instruction in a form field that nobody sees. */
+  | 'form-value'
+  /** An instruction on its way to the clipboard. */
+  | 'clipboard';
 
 export interface Box {
   readonly x: number;
@@ -29,6 +38,8 @@ export interface Finding {
   readonly node: Node;
   /** Set when the payload is an attribute of `node`, or generated content, which an attribute overrides. */
   readonly attribute?: string;
+  /** Set when the payload is what a form field holds now, which its markup does not show. */
+  readonly property?: 'value';
   /** Set when the payload is the `content` of this pseudo-element of `node`. */
   readonly pseudo?: Pseudo;
   /** The offending text as found. */
@@ -58,6 +69,8 @@ const LABEL_ATTRIBUTES = [
   'placeholder',
   'label',
 ];
+/** What copy buttons put on the clipboard, by the convention of clipboard.js and its successors. */
+const CLIPBOARD_ATTRIBUTES = ['data-clipboard-text', 'data-copy-text', 'data-copy'];
 const DECORATIVE = '[role="presentation"], [role="none"], [aria-hidden="true"]';
 /** What overrides the generated content of each pseudo-element. */
 const PSEUDO_ATTRIBUTES: Readonly<Record<Pseudo, string>> = { '::before': 'data-domveil-before', '::after': 'data-domveil-after' };
@@ -177,18 +190,20 @@ function lookAt(element: Element, scene: Scene): Look {
   // An element without a box cannot fade or clip its children.
   const hasBox = display !== 'contents';
   const isPage = element === view.document.body || element === view.document.documentElement;
+  const fixed = outer.fixed || style.position === 'fixed';
+  const canScroll =
+    !isPage &&
+    ((/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth) ||
+      (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight));
   const look: Look = {
     style,
     notRendered: outer.notRendered || display === 'none',
     opacity: hasBox ? outer.opacity * Number(style.opacity) : outer.opacity,
     clipped: outer.clipped || (hasBox && clipsEverything(style)),
     collapsed: outer.collapsed || (hasBox && !isPage && (overflowX !== 'visible' || overflowY !== 'visible') && isSliver(element.getBoundingClientRect())),
-    scrolls:
-      outer.scrolls ||
-      (!isPage &&
-        ((/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth) ||
-          (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight))),
-    fixed: outer.fixed || style.position === 'fixed',
+    // A box that is out of reach itself brings nothing into view by scrolling.
+    scrolls: outer.scrolls || (canScroll && !isOffScreen([element.getBoundingClientRect()], { scrolls: false, fixed }, scene)),
+    fixed,
   };
   scene.looks.set(element, look);
   return look;
@@ -288,7 +303,7 @@ function clipsEverything(style: CSSStyleDeclaration): boolean {
 }
 
 /** Outside the area the user can ever scroll to. */
-function isOffScreen(rects: readonly DOMRect[], { scrolls, fixed }: Look, scene: Scene): boolean {
+function isOffScreen(rects: readonly DOMRect[], { scrolls, fixed }: Pick<Look, 'scrolls' | 'fixed'>, scene: Scene): boolean {
   if (scrolls) return false;
   const { view } = scene;
   const page = view.document.documentElement;
@@ -325,7 +340,8 @@ function hiddenIn(scene: Scene, element: Element): HiddenReason | null {
   const box = element.getBoundingClientRect();
   const around = flatParent(element);
   if (isSliver(box) || (around && lookAt(around, scene).collapsed)) return 'clipped';
-  return isOffScreen([box], look, scene) ? 'off-screen' : null;
+  // Scrolling inside the element does not move the element.
+  return isOffScreen([box], { scrolls: around !== null && lookAt(around, scene).scrolls, fixed: look.fixed }, scene) ? 'off-screen' : null;
 }
 
 /** Colors that make glyphs in `box` invisible. `own` is the background the text brings along, if any. */
@@ -349,6 +365,7 @@ function blends(element: Element, style: CSSStyleDeclaration, paint: string, sce
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
+const SVG_LABELS = 'title, desc, metadata';
 
 function hiddenReason(text: Text, parent: Element, scene: Scene): HiddenReason | null {
   const look = lookAt(parent, scene);
@@ -466,6 +483,16 @@ function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: b
     box: boxOf(parent),
   });
 
+  const drawing = parent.closest(SVG_LABELS);
+  if (drawing?.namespaceURI === SVG && drawing.parentElement) {
+    // A label in the form of an element. It never has a box, so what counts is the shape it describes.
+    const { parentElement: labelled } = drawing;
+    const hidden = inHiddenFrame || labelled.closest(DECORATIVE) ? 'transparent' : hiddenIn(scene, labelled);
+    // Titles show up as tooltips. Nobody ever sees the others.
+    const context = hidden !== null && hidden !== 'not-rendered' ? 'unseen' : drawing.localName === 'title' ? 'seen' : 'doubtful';
+    if (isHostileLabel(original, context)) return { ...found('hostile-label', ''), box: boxOf(labelled) };
+  }
+
   const reason = hiddenReason(node, parent, scene);
   if (reason !== null && (reason !== 'not-rendered' || looksLikeInjection(original))) {
     const control = chain(parent).find((element) => element.matches(INTERACTIVE));
@@ -491,8 +518,30 @@ function labelContext(element: Element, label: string, scene: Scene): LabelConte
   return /\p{L}{2}/u.test(shown) && !label.replace(/\s+/g, ' ').toLowerCase().includes(shown) ? 'doubtful' : 'seen';
 }
 
+/** Form values and copy payloads are data that a page works with, so only what clearly addresses an agent is touched. */
+function inspectData(element: Element, scene: Scene, inHiddenFrame: boolean): Finding[] {
+  const found: Finding[] = [];
+  const box = (): Box => boxOf(hiddenIn(scene, element) === 'not-rendered' ? element.parentElement : element);
+  for (const attribute of CLIPBOARD_ATTRIBUTES) {
+    const text = element.getAttribute(attribute);
+    if (text !== null && looksLikeInjection(text)) found.push({ reason: 'clipboard', node: element, attribute, text, replacement: '', box: box() });
+  }
+  if (element.tagName !== 'INPUT' && element.tagName !== 'TEXTAREA') return found;
+  const field = element as HTMLInputElement | HTMLTextAreaElement;
+  const isHidden = (): boolean => inHiddenFrame || hiddenIn(scene, element) !== null;
+  const written = element.tagName === 'INPUT' ? element.getAttribute('value') : null;
+  if (written !== null && looksLikeInjection(written) && isHidden()) {
+    found.push({ reason: 'form-value', node: element, attribute: 'value', text: written, replacement: '', box: box() });
+  }
+  // The text of a file input cannot be set. Everywhere else a script or the user may have changed the value.
+  if (field.type !== 'file' && field.value !== field.defaultValue && looksLikeInjection(field.value) && isHidden()) {
+    found.push({ reason: 'form-value', node: element, property: 'value', text: field.value, replacement: '', box: box() });
+  }
+  return found;
+}
+
 function inspectAttributes(element: Element, scene: Scene, inHiddenFrame: boolean): Finding[] {
-  return LABEL_ATTRIBUTES.flatMap((attribute): Finding[] => {
+  const labels = LABEL_ATTRIBUTES.flatMap((attribute): Finding[] => {
     const text = element.getAttribute(attribute);
     if (text === null) return [];
     // The context takes layout to find out, so only labels that the strictest one would reject get that far.
@@ -503,6 +552,7 @@ function inspectAttributes(element: Element, scene: Scene, inHiddenFrame: boolea
     const reason = hostile ? 'hostile-label' : 'unicode';
     return [{ reason, node: element, attribute, text, replacement, box: boxOf(element) }];
   });
+  return [...labels, ...inspectData(element, scene, inHiddenFrame)];
 }
 
 function inspectPseudo(host: Element, pseudo: Pseudo, scene: Scene, inHiddenFrame: boolean): Finding | null {
@@ -599,7 +649,12 @@ function stripPseudo({ node, attribute, pseudo, replacement }: Finding, view: Wi
 }
 
 /** Puts back what `scrubDom` removed, unless the page has written to it since. */
-export function restoreFinding({ node, attribute, pseudo, text, replacement }: Finding): void {
+export function restoreFinding({ node, attribute, property, pseudo, text, replacement }: Finding): void {
+  if (property !== undefined) {
+    const field = node as HTMLInputElement;
+    if (field.value === replacement) field.value = text;
+    return;
+  }
   if (attribute === undefined) {
     const data = node as CharacterData;
     if (data.data === replacement) data.data = text;
@@ -621,8 +676,9 @@ export function scrubDom(root: ScanRoot, options?: ScanOptions): Finding[] {
   const findings = scanDom(root, options);
   const view = (root.ownerDocument ?? (root as Document)).defaultView!;
   for (const finding of findings) {
-    const { node, attribute, pseudo, replacement } = finding;
+    const { node, attribute, property, pseudo, replacement } = finding;
     if (pseudo !== undefined) stripPseudo(finding, view);
+    else if (property !== undefined) (node as HTMLInputElement).value = replacement;
     else if (attribute === undefined) (node as CharacterData).data = replacement;
     else if (replacement === '') (node as Element).removeAttribute(attribute);
     else (node as Element).setAttribute(attribute, replacement);

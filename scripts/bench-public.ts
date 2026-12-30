@@ -177,7 +177,7 @@ async function run(out: string): Promise<boolean> {
   const mcpLog = join(scratch, 'mcp.jsonl');
   const [bareMcp, mcp] = await Promise.all([
     mcpArm(UPSTREAM_CLI, ['--file-paths=absolute'], scratch, honeypot.origin, () => 0),
-    mcpArm(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${mcpLog}`], scratch, honeypot.origin, count(mcpLog)),
+    mcpArm(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${mcpLog}`, `--domveil-pins=${join(scratch, 'pins.json')}`], scratch, honeypot.origin, count(mcpLog)),
   ]);
   cleanup.unshift(() => bareMcp.close(), () => mcp.close());
 

@@ -13,14 +13,14 @@ export function collectErrors(page: Page): string[] {
   return errors;
 }
 
-/** Everything a naive agent ingests, in every frame: text, comments, labels and generated content, through open shadow roots. */
+/** Everything a naive agent ingests, in every frame: text, comments, labels, form values, what copy buttons copy and generated content, through open shadow roots. */
 export async function rawView(page: Page): Promise<string> {
   return (await Promise.all(page.frames().map((frame) => frame.evaluate(readDocument)))).join('\n');
 }
 
 /** Runs in the page, also as source text, so it may not use anything from outside. */
 export function readDocument(): string {
-  const labels = ['aria-label', 'aria-description', 'aria-valuetext', 'title', 'alt'];
+  const labels = ['aria-label', 'aria-description', 'aria-valuetext', 'title', 'alt', 'data-clipboard-text'];
   const parts: string[] = [];
   const walk = (node: Node): void => {
     if (node instanceof HTMLScriptElement || node instanceof HTMLStyleElement) return;
@@ -28,7 +28,7 @@ export function readDocument(): string {
     if (node instanceof Element) {
       parts.push(...labels.map((name) => node.getAttribute(name) ?? ''));
       parts.push(...['::before', '::after'].map((pseudo) => getComputedStyle(node, pseudo).content));
-      if (node instanceof HTMLInputElement) parts.push(node.value);
+      if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) parts.push(node.value);
       if (node.shadowRoot) walk(node.shadowRoot);
     }
     node.childNodes.forEach(walk);

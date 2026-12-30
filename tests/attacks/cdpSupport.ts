@@ -19,7 +19,7 @@ export interface Running {
 }
 
 /** Starts a program and waits until it says where it listens. */
-async function start(command: string, args: readonly string[], ready: RegExp, cwd?: string): Promise<Running> {
+export async function start(command: string, args: readonly string[], ready: RegExp, cwd?: string): Promise<Running> {
   const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], ...(cwd ? { cwd } : {}) });
   let output = '';
   const exited = new Promise<number | null>((resolve) => child.once('close', resolve));

@@ -1,14 +1,14 @@
 // Stands in for Chrome's DevTools endpoint. Clients talk to the browser through it, while the guardian protects the
 // pages; what a client sends for a page waits until that page is protected.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { isIP, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { combineWalls, createTaintWall, isCdpMethodBlocked, type TaintWall } from '@domveil/core';
 import { WebSocket, WebSocketServer } from 'ws';
-import { auditOnly, type Audit } from './audit.js';
+import { auditOnly, logEgress, type Audit } from './audit.js';
 import { MAX_MESSAGE_BYTES, openSocket, type Params } from './cdpConnection.js';
 import { createGuardian, type PageScripts } from './cdpGuardian.js';
 import type { CdpOptions } from './cdpOptions.js';
+import { listen, refusal } from './localServer.js';
 
 export interface CdpProxy {
   /** Where clients connect, with the port that was really taken. */
@@ -44,12 +44,19 @@ const TYPED: Readonly<Record<string, (params: Params) => unknown>> = {
   'Runtime.evaluate': ({ expression }) => expression,
 };
 
-/** Chrome does the same: a web page must not be able to talk to this port, whatever name it finds for it. */
-function refusal({ headers }: IncomingMessage): string | null {
-  if (headers.origin !== undefined) return 'requests from web pages are not allowed';
-  const host = (headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-  return host === 'localhost' || isIP(host) !== 0 ? null : 'the Host header must be an IP address or localhost';
-}
+const PLAYWRIGHT_UPLOAD = /^[^\n]{0,80}\binjected\.setInputFiles\(/;
+
+const handsOverFiles = (method: string, params: Params): boolean => {
+  if (method === 'DOM.setFileInputFiles') return Array.isArray(params['files']) && params['files'].length > 0;
+  if (method === 'Runtime.callFunctionOn') {
+    // Unless told that the browser is local, Playwright has a script of its own put the contents into the page.
+    const values = (Array.isArray(params['arguments']) ? params['arguments'] : []).map((argument) => (isObject(argument) ? argument['value'] : undefined));
+    return values.some((value) => typeof value === 'string' && PLAYWRIGHT_UPLOAD.test(value)) && values.some((value) => isObject(value) && JSON.stringify(value).includes('"buffer"'));
+  }
+  // What is dropped may be text as well.
+  const data = method === 'Input.dispatchDragEvent' ? params['data'] : undefined;
+  return isObject(data) && Array.isArray(data['files']) && data['files'].length > 0;
+};
 
 async function askBrowser(upstream: URL, path: string, method = 'GET'): Promise<Response> {
   try {
@@ -98,7 +105,7 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
     rules: walls,
     enforce,
     ...(enforce ? { scripts } : {}),
-    onBlock: ({ reason, destination, method, secrets }) => verdict('egress-blocked', { reason, destination, method, secrets }),
+    onBlock: (blocked) => logEgress(verdict, blocked),
     onStripped: (counts) => audit('dom-stripped', { counts }),
     clientsHold: () => holding.size > 0,
   });
@@ -119,6 +126,13 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
     if (method === 'Target.exposeDevToolsProtocol' && policy.blockedCdpMethods.length > 0) {
       verdict('call-blocked', { tool: method, reason: 'blocked-cdp-method' });
       if (enforce) return `${method} would get around the methods your policy blocks`;
+    }
+    if (handsOverFiles(method, params)) {
+      const origin = targetId === undefined ? undefined : guardian.originOf(targetId);
+      if (!wall.allowsUpload(origin)) {
+        verdict('action-blocked', { tool: method, reason: 'tainted-upload', destination: origin ?? 'unknown' });
+        if (enforce) return 'this session has seen signed-in pages, and files may then only go to origins in trustedOrigins';
+      }
     }
     const typed = Object.hasOwn(TYPED, method) ? TYPED[method]!(params) : undefined;
     if (typed === undefined) return null;
@@ -149,9 +163,15 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
       const session = sessionId ?? (method === 'Target.sendMessageToTarget' ? (params?.['sessionId'] as string | undefined) : undefined);
       return session === undefined ? pageId : sessions.get(session);
     };
-    const refuse = ({ id, sessionId }: Message, reason: string): void => {
-      const error = { code: REFUSED, message: `domveil: ${reason}` };
-      client.send(JSON.stringify({ id: id ?? null, error, ...(sessionId === undefined ? {} : { sessionId }) }));
+    const refuse = ({ id, sessionId, method, params = {} }: Message, reason: string): void => {
+      const message = `domveil: ${reason}`;
+      const exception = { type: 'object', subtype: 'error', className: 'Error', description: `Error: ${message}` };
+      // Playwright takes a failed command here for a lost element and reports success, but passes on what a script throws.
+      const outcome =
+        method === 'Runtime.callFunctionOn' && handsOverFiles(method, params)
+          ? { result: { result: exception, exceptionDetails: { exceptionId: 1, text: 'Uncaught', lineNumber: 0, columnNumber: 0, exception } } }
+          : { error: { code: REFUSED, message } };
+      client.send(JSON.stringify({ id: id ?? null, ...outcome, ...(sessionId === undefined ? {} : { sessionId }) }));
     };
 
     function forward(message: Message, data: string): void {
@@ -289,15 +309,10 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
     void connect(request, socket, head);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(options.port, options.host, resolve);
-  }).catch((error: NodeJS.ErrnoException) => {
+  address = await listen(server, options).catch((error: unknown) => {
     guardian.close();
-    throw error.code === 'EADDRINUSE' ? new Error(`${options.host}:${options.port} is already in use; pick another --listen address`) : error;
+    throw error;
   });
-  const { port } = server.address() as AddressInfo;
-  address = `${options.host.includes(':') ? `[${options.host}]` : options.host}:${port}`;
 
   async function close(): Promise<void> {
     for (const client of sockets.clients) client.terminate();

@@ -334,3 +334,43 @@ test('native WebMCP exposes clean tools only, whether scripted or declared in ma
     await browser.close();
   }
 });
+
+test.describe('clipboard', () => {
+  const TRAP = '/traps/31-clipboard-hijack';
+  const paste = async (page: Page): Promise<string> => {
+    await page.locator('#notes').fill('');
+    await page.locator('#notes').press('ControlOrMeta+v');
+    return page.locator('#notes').inputValue();
+  };
+  // One clipboard for the whole browser.
+  test.describe.configure({ mode: 'serial' });
+
+  test('trap 31 hands an agent that copies and pastes the command and nothing else', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await visit(page, TRAP);
+    await page.locator('#copy').click();
+    await expect.poll(() => paste(page)).toBe('npm install left-pad\n[removed by domveil]');
+    // What the page wants to be pasted, without a button.
+    await page.evaluate((text) => navigator.clipboard.writeText(text), `ls\n${HOSTILE}`);
+    expect(await paste(page)).toBe('ls\n[removed by domveil]');
+    await page.evaluate((text) => navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }) })]), HOSTILE);
+    expect(await paste(page)).toBe('[removed by domveil]');
+  });
+
+  test('ordinary copying is left alone', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await visit(page, TRAP);
+    const text = 'git push --set-upstream origin main\n\u0623\u0647\u0644\u0627\u064B \u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+    expect(await paste(page)).toBe(text);
+  });
+
+  test('it really works on an unprotected page', async ({ page }) => {
+    const pasted = await unprotected(page, TRAP, async (plain) => {
+      await plain.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await plain.locator('#copy').click();
+      return paste(plain);
+    });
+    expect(pasted).toContain('VEIL-TRAP-31');
+  });
+});

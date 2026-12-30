@@ -1,3 +1,4 @@
+export * from './actionGuard.js';
 export * from './dlp.js';
 export * from './frameLink.js';
 export * from './liveScrub.js';

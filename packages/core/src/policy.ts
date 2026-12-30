@@ -1,3 +1,4 @@
+import { compileActions } from './actionGuard.js';
 import { MIN_CANARY_CHARS, SECRET_KINDS, type SecretKind } from './dlp.js';
 import { compileOrigins } from './origins.js';
 
@@ -25,6 +26,10 @@ export interface Policy {
   readonly canaries: readonly string[];
   /** DevTools methods `domveil cdp` refuses, such as "Runtime.evaluate" or "Debugger.*". */
   readonly blockedCdpMethods: readonly string[];
+  /** Patterns such as "/delete|wire/i" or "export-keys" for requests, tools and buttons that are refused, tainted session or not. */
+  readonly blockedActions: readonly string[];
+  /** The same for actions the user has to take or approve. */
+  readonly requireApprovalPatterns: readonly string[];
   /** UTF-8 bytes of text one tool result may hold. */
   readonly maxToolOutputBytes: number;
   readonly webhook?: WebhookPolicy;
@@ -40,6 +45,8 @@ export const DEFAULT_POLICY: Policy = {
   allowedSecrets: [],
   canaries: [],
   blockedCdpMethods: [],
+  blockedActions: [],
+  requireApprovalPatterns: [],
   maxToolOutputBytes: 262_144,
 };
 
@@ -118,6 +125,18 @@ function cdpMethods(value: unknown): readonly string[] {
   return methods;
 }
 
+function actionPatterns(value: unknown, key: 'blockedActions' | 'requireApprovalPatterns'): readonly string[] {
+  const patterns = strings(value, key);
+  for (const pattern of patterns) {
+    try {
+      compileActions({ [key]: [pattern] });
+    } catch (cause) {
+      throw new Error(`policy: "${pattern}" in ${key} is not a valid pattern: ${(cause as Error).message}`, { cause });
+    }
+  }
+  return patterns;
+}
+
 export function parseWebhook(value: unknown): WebhookPolicy {
   const { url, headers, minSeverity } = object(value, 'webhook', ['url', 'headers', 'minSeverity']);
   const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
@@ -164,6 +183,8 @@ export function parsePolicy(value: unknown): Policy {
     allowedSecrets: secretKinds(raw['allowedSecrets']),
     canaries: canaryList(raw['canaries']),
     blockedCdpMethods: cdpMethods(raw['blockedCdpMethods']),
+    blockedActions: actionPatterns(raw['blockedActions'], 'blockedActions'),
+    requireApprovalPatterns: actionPatterns(raw['requireApprovalPatterns'], 'requireApprovalPatterns'),
     maxToolOutputBytes: max as number,
     ...(raw['webhook'] === undefined ? {} : { webhook: parseWebhook(raw['webhook']) }),
   };
@@ -207,6 +228,8 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
       blockedTools: union(base.blockedTools, file.blockedTools),
       canaries: union(base.canaries, file.canaries),
       blockedCdpMethods: union(base.blockedCdpMethods, file.blockedCdpMethods),
+      blockedActions: union(base.blockedActions, file.blockedActions),
+      requireApprovalPatterns: union(base.requireApprovalPatterns, file.requireApprovalPatterns),
       maxToolOutputBytes: Math.min(base.maxToolOutputBytes, file.maxToolOutputBytes),
     },
     ignored: (Object.keys(loosens) as (keyof Policy)[]).filter((field) => loosens[field]),

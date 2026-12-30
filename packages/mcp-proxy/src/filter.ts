@@ -5,9 +5,11 @@ import {
   DEFAULT_POLICY,
   isToolBlocked,
   UNSAFE_TOOLS,
+  UPLOAD_TOOLS,
   webmcpAccess,
   webmcpGuard,
   type Policy,
+  type ActionBlock,
   type SecretKind,
   type TaintWall,
   type ToolSchema,
@@ -16,8 +18,10 @@ import {
 import { auditOnly, type Audit } from './audit.js';
 import { limitOutput } from './limit.js';
 import { sanitizeText } from './sanitize.js';
-import { scrubTool } from './toolSchema.js';
-import { destinationsOf, type UrlGuard } from './urlGuard.js';
+import { scrubTool, type ScrubbedTool } from './toolSchema.js';
+import type { Pins } from './pins.js';
+import { createSnapshotLabels, targetsOf } from './snapshotLabels.js';
+import { destinationsOf, urlsIn, type UrlGuard } from './urlGuard.js';
 
 export { UNSAFE_TOOLS };
 
@@ -32,8 +36,12 @@ export interface FilterOptions {
   readonly policy?: Policy;
   /** Set for upstreams without the in-browser egress wall. */
   readonly egress?: { readonly guard: UrlGuard; readonly wall: TaintWall };
-  /** Knows which credentials may go where. Defaults to the wall of `egress`, or one without any trusted origin. */
-  readonly secrets?: Pick<TaintWall, 'secretsIn'>;
+  /** Knows which credentials may go where, and which actions the policy names. Defaults to the wall of `egress`, or one without any rules. */
+  readonly secrets?: Pick<TaintWall, 'secretsIn' | 'actionIn'>;
+  /** Refuses tools that are not what they were. Every tool is trusted without it. */
+  readonly pins?: Pins;
+  /** Where the server itself is, if arguments leave this machine to get there. */
+  readonly receiver?: string;
 }
 
 /** Both take one line of newline-delimited JSON-RPC. */
@@ -68,6 +76,8 @@ const FILE_CLOCK_LAG_MS = 10;
 const SNAPSHOT_LINK = /^(?:- \[Snapshot\]\((.+)\)|Saved snapshot to (.+)\.)$/gm;
 /** From the page section of a @playwright/mcp reply. */
 const PAGE_URL = /^- Page URL: (https?:\/\/[^/\s]+)/m;
+const FILE_KEY = /^(?:paths?|files?|file_?paths?)$/i;
+const MAX_LIST_PAGES = 50;
 const BASE64 = /^[\w+/-]*={0,2}$/;
 const TEXT_MEDIA = /^(?:text\/|application\/(?:json|xml|xhtml))/i;
 
@@ -103,13 +113,21 @@ const textOf = (result: Json): string =>
     ? (result['content'] as unknown[]).flatMap((item) => (isObject(item) && typeof item['text'] === 'string' ? [item['text']] : [])).join('\n')
     : '';
 
-export function createFilter({ audit, toClient, toServer, allowUnsafeTools = false, policy = DEFAULT_POLICY, egress, secrets = egress?.wall ?? createTaintWall() }: FilterOptions): Filter {
+const explainAction = ({ reason, pattern }: ActionBlock): string =>
+  reason === 'needs-approval'
+    ? `this action needs the approval of the user (it matches ${pattern}). Stop here, tell the user what you were about to do, and leave it to them.`
+    : `the policy forbids this action (it matches ${pattern}). Do not look for another way to do it.`;
+
+export function createFilter({ audit, toClient, toServer, allowUnsafeTools = false, policy = DEFAULT_POLICY, egress, secrets = egress?.wall ?? createTaintWall(), pins, receiver }: FilterOptions): Filter {
   const enforce = policy.mode === 'enforce';
   /** For decisions that audit mode logs without acting on them. */
   const verdict = enforce ? audit : auditOnly(audit);
   const rules = allowUnsafeTools ? { ...policy, allowedUnsafeTools: [...UNSAFE_TOOLS] } : policy;
   const calls = new Map<unknown, Call>();
   const ownRequests = new Map<unknown, (result: Json) => void>();
+
+  const labels = createSnapshotLabels();
+  const judgesActions = policy.blockedActions.length + policy.requireApprovalPatterns.length > 0;
 
   /** The page a Playwright server says it is on. The page can forge this, but there every request is judged again. */
   let page: string | undefined;
@@ -118,7 +136,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
   function leakedBy(args: unknown): { readonly kinds: readonly SecretKind[]; readonly destination?: string } {
     const text = JSON.stringify(args) ?? '';
     const named = destinationsOf(args);
-    const destinations = named.length > 0 ? named : page !== undefined && !egress ? [page] : [];
+    const destinations = receiver !== undefined ? [receiver, ...named] : named.length > 0 ? named : page !== undefined && !egress ? [page] : [];
     if (destinations.length === 0) return { kinds: secrets.secretsIn(text) };
     for (const destination of destinations) {
       const kinds = secrets.secretsIn(text, { destination });
@@ -129,9 +147,10 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
 
   const isBlocked = (tool: string): boolean => isToolBlocked(rules, tool);
 
-  function deny(id: unknown, tool: string, message: string): void {
+  function deny(id: unknown, tool: string, message: string, details?: Json): void {
     const text = `### Error\ndomveil blocked "${tool}": ${message}`;
-    toClient(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } }));
+    const structured = details ? { structuredContent: { domveil: { blocked: true, tool, ...details } } } : {};
+    toClient(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], ...structured, isError: true } }));
   }
 
   function forwardCall(message: Json, tool: string, args?: unknown): void {
@@ -145,6 +164,27 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     verdict('call-blocked', { tool, reason, ...extra });
     if (enforce) deny(message['id'], tool, explanation);
     return enforce;
+  }
+
+  /** The same for an action that the tool could do, but not now or not without the user. */
+  function refuseAction(message: Json, tool: string, details: Json, explanation: string): boolean {
+    verdict('action-blocked', { tool, ...details });
+    if (enforce) deny(message['id'], tool, explanation, details);
+    return enforce;
+  }
+
+  /** Whether the policy or a tainted session forbids what this call is about to do. */
+  function stopsAction(message: Json, tool: string, args: Json): boolean {
+    if (judgesActions) {
+      const pageTool = tool === PAGE_TOOL_CALLER ? args['name'] : Object.hasOwn(TEXT_LISTED_CALLERS, tool) ? args['toolName'] : undefined;
+      // Requests of a guarded browser are judged there too. Here the agent gets to hear why.
+      const visits = egress ? [] : urlsIn(args).map((url) => `GET ${url}`);
+      const block = secrets.actionIn(tool, ...(typeof pageTool === 'string' ? [pageTool] : []), ...targetsOf(tool, args, labels), ...visits);
+      if (block && refuseAction(message, tool, { ...block }, explainAction(block))) return true;
+    }
+    if (!egress || !UPLOAD_TOOLS.has(tool) || !Object.keys(args).some((key) => FILE_KEY.test(key)) || egress.guard.allowsUpload()) return false;
+    const destination = egress.guard.currentOrigin() ?? 'unknown';
+    return refuseAction(message, tool, { reason: 'tainted-upload', destination }, 'this session has seen a sensitive page, and files may then only go to origins in trustedOrigins. Ask the user to upload the file.');
   }
 
   function request(method: string, params: Json | undefined, handle: (result: Json) => void): void {
@@ -194,7 +234,42 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     });
   }
 
+  /** Tools of the server itself that could reach the client, each with its cleaned form. */
+  function ownTools(tools: readonly PageTool[]): Map<PageTool, ScrubbedTool<PageTool>> {
+    return new Map(tools.filter(({ name }) => !isBlocked(name) && !name.startsWith(PAGE_TOOL_PREFIX)).map((tool) => [tool, scrubTool(tool)]));
+  }
+
+  /** Withheld tools are not pinned: there is nothing about them to trust. */
+  const vetPins = (own: ReadonlyMap<PageTool, ScrubbedTool<PageTool>>): ReadonlySet<string> =>
+    pins?.vet([...own].filter(([, { tool }]) => tool !== null).map(([tool]) => tool)) ?? new Set();
+
+  const CHANGED = 'its definition is not what it was when it was first offered. Ask the user to review the change with "domveil pins list"; it is not yours to approve.';
+
+  /** Calls `proceed` unless the tool has changed. A tool nobody has listed yet is looked up first. */
+  function checkPin(message: Json, tool: string, proceed: () => void): void {
+    if (!pins || tool.startsWith(PAGE_TOOL_PREFIX)) return proceed();
+    const decide = (): void => {
+      if (pins.state(tool) === 'changed' && refuse(message, tool, 'tool-rug-pull', CHANGED)) return;
+      proceed();
+    };
+    if (pins.state(tool) !== 'unlisted') return decide();
+    const list = (cursor: unknown, left: number): void =>
+      request('tools/list', cursor === undefined ? undefined : { cursor }, (result) => {
+        const tools = toolsIn(result);
+        if (!tools) {
+          if (!refuse(message, tool, 'unverified-tool', 'the server does not say what this tool is, so nobody can tell whether it changed.')) proceed();
+          return;
+        }
+        vetPins(ownTools(tools));
+        if (typeof result['nextCursor'] === 'string' && left > 0 && pins.state(tool) === 'unlisted') list(result['nextCursor'], left - 1);
+        else decide();
+      });
+    list(undefined, MAX_LIST_PAGES);
+  }
+
   function filterTools(tools: readonly PageTool[]): PageTool[] {
+    const own = ownTools(tools);
+    const changed = vetPins(own);
     return tools.flatMap((tool) => {
       if (isBlocked(tool.name)) return enforce ? [] : [tool];
       if (tool.name.startsWith(PAGE_TOOL_PREFIX)) {
@@ -203,10 +278,11 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
         verdict('tool-quarantined', { tool: tool.name, reasons: [...new Set(threats.map(({ reason }) => reason))] });
         return enforce ? [] : [tool];
       }
-      const { tool: safe, unicode, redacted, reasons } = scrubTool(tool);
+      const { tool: safe, unicode, redacted, reasons } = own.get(tool)!;
       if (!safe) verdict('tool-quarantined', { tool: sanitizeText(tool.name).text, reasons });
       else if (unicode + redacted > 0) verdict('tool-scrubbed', { tool: tool.name, unicode, redacted });
       if (!enforce) return [tool];
+      if (changed.has(tool.name)) return [];
       return safe ? [safe] : [];
     });
   }
@@ -223,12 +299,15 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
 
     /** Page text can forge a snapshot link, so only a regular file written during this call is rewritten. */
     const cleanFile = (path: string): void => {
+      // The file is on the machine of the server, and what has the same path here is none of its business.
+      if (receiver !== undefined) return;
       const stats = lstatSync(path, { throwIfNoEntry: false });
       if (!call || !stats?.isFile() || stats.mtimeMs < call.startedAt - FILE_CLOCK_LAG_MS) {
         audit('snapshot-file-skipped', { tool: call?.tool });
         return;
       }
       const text = readFileSync(path, 'utf8');
+      if (judgesActions) labels.learn(text);
       const cleaned = clean(text);
       if (enforce && cleaned !== text) writeFileSync(path, cleaned);
     };
@@ -253,6 +332,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     const text = textOf(original);
     for (const [, playwright, devtools] of text.matchAll(SNAPSHOT_LINK)) cleanFile((playwright ?? devtools)!);
     egress?.guard.observe(text);
+    if (judgesActions) labels.learn(text);
     page = PAGE_URL.exec(text)?.[1] ?? page;
 
     const { result, bytes } = limitOutput(original, policy.maxToolOutputBytes);
@@ -304,8 +384,12 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
           return;
         }
       }
-      const block = leak.kinds.length > 0 ? null : egress?.guard.check(args);
-      if (block?.reason === 'unsafe-argument') {
+      if (stopsAction(message, tool, args)) return;
+      const block = leak.kinds.length > 0 ? null : egress?.guard.check(args, tool);
+      if (block?.pattern !== undefined) {
+        const { reason, destination, pattern } = block;
+        if (refuseAction(message, tool, { reason, destination, pattern }, explainAction({ reason: reason as ActionBlock['reason'], pattern }))) return;
+      } else if (block?.reason === 'unsafe-argument') {
         if (refuse(message, tool, block.reason, 'the arguments contain code to run in the page.')) return;
       } else if (block) {
         verdict('egress-blocked', { reason: block.reason, destination: block.destination, tool });
@@ -315,15 +399,17 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
         }
       }
 
-      if (tool.startsWith(PAGE_TOOL_PREFIX)) {
-        vetThenForward(message, tool, (candidate) => candidate.name === tool);
-      } else if (tool === PAGE_TOOL_CALLER) {
-        vetThenForward(message, tool, (candidate) => candidate.annotations?.title === args['name']);
-      } else if (egress && Object.hasOwn(TEXT_LISTED_CALLERS, tool)) {
-        vetTextListedThenForward(message, tool, TEXT_LISTED_CALLERS[tool]!, args);
-      } else {
-        forwardCall(message, tool, args);
-      }
+      checkPin(message, tool, () => {
+        if (tool.startsWith(PAGE_TOOL_PREFIX)) {
+          vetThenForward(message, tool, (candidate) => candidate.name === tool);
+        } else if (tool === PAGE_TOOL_CALLER) {
+          vetThenForward(message, tool, (candidate) => candidate.annotations?.title === args['name']);
+        } else if (egress && Object.hasOwn(TEXT_LISTED_CALLERS, tool)) {
+          vetTextListedThenForward(message, tool, TEXT_LISTED_CALLERS[tool]!, args);
+        } else {
+          forwardCall(message, tool, args);
+        }
+      });
     },
 
     fromServer(line) {

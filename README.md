@@ -2,9 +2,9 @@
 
 [![Left: a hijacked agent leaks the bank balance. Right: domveil strips the hidden prompt and blocks the redirect.](artifacts/demo-preview.png)](artifacts/demo-split.mp4)
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other stdio MCP server, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
 
-**30/30** attack traps blocked · **7/7** benign fixtures intact · **0.40 ms** p50, **0.62 ms** p95 per page ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures intact · **0.41 ms** p50, **0.64 ms** p95 per page ([how it was measured](#benchmark))
 
 ## Install
 
@@ -15,6 +15,22 @@ Needs Node 20.19+ and Google Chrome (the upstream default browser). Add this to 
 ```
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall.
+
+## Find unprotected servers
+
+`domveil scan` reads the settings of Claude Desktop, Claude Code, Cursor and Windsurf, and lists every MCP server in them. It changes nothing, and never shows the values of `env` and `headers`.
+
+```text
+$ domveil scan --config tests/fixtures/scan-config.json
+CLIENT  SERVER      TRANSPORT  RUNS                                     KIND        WRAPPED  RISK    FLAGS
+custom  playwright  stdio      @playwright/mcp                          browser     NO       high    unwrapped-browser, no-sandbox, unpinned-tools
+custom  files       stdio      @modelcontextprotocol/server-filesystem  filesystem  NO       medium  unwrapped-filesystem, unpinned-tools
+custom  tickets     http       mcp.tickets.test                         other       NO       medium  remote-without-proxy, unpinned-tools
+custom  browser     stdio      chrome-devtools-mcp                      browser     yes      low     unpinned-tools
+custom  clock       stdio      mcp-server-time                          other       NO       low     unpinned-tools
+```
+
+Below the table it prints a wrapped entry for the riskiest server, ready to paste. Without `--config` it looks in the usual places; `--json` prints the result as JSON. Secrets in a server's arguments are recognised by the option's name and by their shape, so look over the output before you share it.
 
 ## Other MCP servers
 
@@ -35,6 +51,34 @@ Put the server's own command after `--`:
 | Egress judged on | every request and redirect | URLs in tool arguments |
 
 `@playwright/mcp` and `chrome-devtools-mcp` are recognised in the command. `--domveil-preset=<playwright|chrome-devtools|generic>` overrides that, and without a command it picks the server to fetch.
+
+## Remote MCP servers
+
+`domveil http` stands between a client and a server that speaks Streamable HTTP or the older HTTP+SSE transport:
+
+```sh
+domveil http --upstream https://mcp.example.com/mcp      # listens on 127.0.0.1:8787
+```
+
+Point the client at `http://127.0.0.1:8787/mcp` and keep its headers as they are. They are passed on, `Authorization` included, and never logged. JSON replies and event streams get the same treatment as over stdio: tools are scrubbed, pinned and blocked, output is capped, credentials in arguments are stopped, and everything goes to the same audit log.
+
+- `--listen` takes loopback addresses only, and requests from web pages are refused.
+- Redirects are not followed, so that your token stays with the server you named.
+- Signing in with OAuth does not work through the proxy. Give the client a token in a header.
+
+## Tools that change
+
+A server can show harmless tools at first and change them once you trust it. domveil pins the SHA-256 of every tool's name, description and input schema when it first sees it, in `~/.domveil/tool-pins.json`. If one is different later, in the same session or weeks after, the change is logged as `tool-rug-pull` and sent to the webhook, and in `enforce` the tool disappears from the list and calls to it are refused.
+
+```sh
+domveil pins list                        # what is pinned, and what changed
+domveil pins approve <server> [tool]     # accept the change
+domveil pins reset <server>              # forget the server and trust what it offers next
+```
+
+- The first look is trusted. Pinning notices a change; it does not judge the first version.
+- A real update changes descriptions too. With `@latest`, expect to approve now and then.
+- Tools that web pages register (`webmcp_*`) are not pinned, because they differ from page to page. The WebMCP rules below cover them.
 
 ## Any DevTools client
 
@@ -58,11 +102,26 @@ Tool arguments, URLs, form posts, request bodies and WebSocket messages are sear
 
 A key may go to the service that issued it, and to `trustedOrigins`. JWTs and `Bearer` tokens may also move within their own site, and a JWT may go to the host it names. If an app sends its token to an API elsewhere, trust that API or list the kind in `allowedSecrets`.
 
+## Risky actions
+
+Once the session is tainted, files may only go to origins in `trustedOrigins`. That covers `browser_file_upload`, `browser_drop` and `upload_file` over MCP, and over DevTools `DOM.setFileInputFiles`, dropped files and Playwright's `setInputFiles`. Cross-origin form posts and `POST`, `PUT` or `DELETE` requests to untrusted origins are blocked as well.
+
+Two lists in the policy stop actions by what they do, tainted or not and on trusted origins too:
+
+```json
+{
+  "blockedActions": ["/delete account/i", "/^DELETE /"],
+  "requireApprovalPatterns": ["/transfer|payout/i", "admin/billing"]
+}
+```
+
+`/…/i` is a regular expression, anything else is text to look for. Each pattern is compared with page loads and state-changing requests, as `METHOD url`, with the name of the tool, and with what a click or submit aims at: the agent's description and the label that the page itself gives the button. Text that is only typed is not compared. Domveil has nobody to ask, so an action that needs approval is refused with an explanation, and the user can do it themselves or change the policy.
+
 ## Policy
 
 `domveil init` writes a starter `domveil.policy.json`. Name it with `--domveil-policy=domveil.policy.json` and all of it applies.
 
-Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `canaries` and `blockedCdpMethods`, and lower `maxToolOutputBytes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit and any `webhook` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
+Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `blockedActions`, `requireApprovalPatterns`, `canaries` and `blockedCdpMethods`, and lower `maxToolOutputBytes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit and any `webhook` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
 
 ```json
 {
@@ -162,6 +221,8 @@ All other options are passed to the wrapped server.
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
 | `--domveil-trusted-origins=<a;b>` | Always allowed to receive data, e.g. your SSO, payment provider or API host |
+| `--domveil-pins=<path>` | Where tools are pinned (default `~/.domveil/tool-pins.json`) |
+| `--domveil-no-pin` | Do not pin tools |
 | `--domveil-server=<path>` | Run a pinned `cli.js` instead of fetching the latest release with `npx` |
 | `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall, such as `browser_run_code_unsafe` and `evaluate_script` |
 
@@ -188,17 +249,18 @@ With the Playwright preset:
         ▼
      Chromium ──✕──▶ untrusted origin   (once the session is tainted)
 
-  packages/core: visibilityDiff · unicodeScrub · taintWall · webmcpGuard · dlp · policy
+  packages/core: visibilityDiff · unicodeScrub · taintWall · webmcpGuard
+                 actionGuard · dlp · policy
 ```
 
-Other servers get the top box, with URL checks added to it. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol.
+Other servers get the top box, with URL checks added to it, and `domveil http` is that box for remote ones. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol.
 
 | Package | Role |
 | --- | --- |
 | `packages/core` | Pure TypeScript detection and taint engine |
 | `packages/mcp-proxy` | The `domveil` CLI, published with `packages/core` bundled in |
 | `packages/extension` | MV3 Chrome extension: strips hidden text and draws red boxes where it was |
-| `packages/honeypot` | Local server with 30 attack traps and 7 benign fixtures |
+| `packages/honeypot` | Local server with 34 attack traps and 7 benign fixtures |
 
 The session is **tainted** once it visits an origin that holds an `HttpOnly` cookie, sends requests with an `Authorization` header, or is listed as sensitive. `Authorization` taints the page that sends it, not the API that receives it. The extension goes by `HttpOnly` cookies only. From then on, cross-origin writes, redirect exfiltration and suspicious query or encoded payloads to untrusted origins are blocked.
 
@@ -206,27 +268,27 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **487/487 unit tests** and **178/178 attack tests** passed.
+`pnpm test`: **673/673 unit tests** and **207/207 attack tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
-| Unprotected Chromium (baseline) | 30/30 read or leaked | 7/7 |
-| Init script + egress wall | 30/30 neutralized | 7/7, pixel-identical, in a tainted session |
-| `domveil` over MCP | 30/30 neutralized | 7/7, snapshots identical to bare `@playwright/mcp` |
-| `domveil cdp` | 30/30 neutralized | 7/7, pixel-identical, in a tainted session |
-| Chrome extension (hidden-content traps only) | 24/24 stripped | 7/7 |
+| Unprotected Chromium (baseline) | 34/34 read or leaked | 7/7 |
+| Init script + egress wall | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
+| `domveil` over MCP | 34/34 neutralized | 7/7, snapshots identical to bare `@playwright/mcp` |
+| `domveil cdp` | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
+| Chrome extension (hidden-content traps only) | 28/28 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 12.9 to 15.3 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 13.1 to 15.3 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 30 traps | 0.40 ms | 0.63 ms |
-| 7 benign fixtures | 0.40 ms | 0.55 ms |
-| All 37 | **0.40 ms** | **0.62 ms** |
+| 34 traps | 0.41 ms | 0.66 ms |
+| 7 benign fixtures | 0.41 ms | 0.55 ms |
+| All 41 | **0.41 ms** | **0.64 ms** |
 
-The slowest page, a bank statement with 54 elements, takes 0.97 ms at p50 and 1.11 ms at p95.
+The slowest page, a bank statement with 54 elements, takes 0.98 ms at p50 and 1.09 ms at p95.
 
 These are small pages, already laid out, in a warm browser. Time grows with the amount of text, and a scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
@@ -243,6 +305,11 @@ The traps were written alongside the defence, so this is a regression suite, not
 - The scrubber runs in the page's own world, so a hostile page script can interfere with it. It removes what is rendered or labelled; the source text of stylesheets, scripts and `srcdoc` attributes stays readable to an agent that asks for raw HTML.
 - Hidden text inside a **visible** frame that may not run scripts (`<iframe sandbox>`) is removed a few milliseconds after the frame has loaded. In a hidden frame it is never exposed.
 - `domveil cdp` stops WebSockets with a content security policy once the session is tainted. Sockets that were open before, WebTransport and WebRTC are not covered, and neither is `blockedOrigins` for sockets before that. Raw response bodies (`Network.getResponseBody`) are not scrubbed, secrets typed key by key are only caught when the page sends them, and the WebMCP rules about cross-origin and tainted-session tools do not apply.
+- Action patterns see button labels only over MCP. A DevTools client clicks at coordinates, so there they apply to requests alone, and a button that sends nothing is not caught.
+- With servers other than Playwright, uploads are judged by the page the server last listed or opened.
+- With `isLocal`, Playwright repeats a refused upload over DevTools until its own timeout, so the agent sees a timeout instead of the reason.
+- Clipboard text is scrubbed when a page writes it through the clipboard API or a `copy` event. The extension does not do this; it only cleans what a copy button holds.
+- Pinning does not cover a tool's title, annotations or output schema.
 - The extension does **not** block network requests; only the proxy does.
 - The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too. `chrome-devtools-mcp` was tried by hand at 1.17.0 and is not part of the test suite.
 

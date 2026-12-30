@@ -1,5 +1,5 @@
 // What protects a document from the inside.
-import { createLiveScrubber, scrubToolPayload, webmcpGuard } from '@domveil/core';
+import { createLiveScrubber, scrubText, scrubToolPayload, webmcpGuard } from '@domveil/core';
 import { REPORT_BINDING, type StrippedCounts, type StrippedKind } from './domReport.js';
 
 interface Tool {
@@ -55,7 +55,7 @@ export function protectPage(): void {
     if (sent instanceof Promise) sent.catch(() => {});
   }
 
-  const reportOne = (kind: 'webmcp-tool' | 'webmcp-output'): void => report(new Map([[kind, (reported.get(kind) ?? 0) + 1]]));
+  const reportOne = (kind: 'webmcp-tool' | 'webmcp-output' | 'clipboard'): void => report(new Map([[kind, (reported.get(kind) ?? 0) + 1]]));
 
   // --- Hidden text ---
 
@@ -84,6 +84,46 @@ export function protectPage(): void {
       scrubber.observe(root);
       return root;
     },
+  });
+
+  // --- Clipboard: what a script copies need not be what the page shows, and agents paste it somewhere else ---
+
+  function forClipboard(text: string): string {
+    const clean = scrubText(text);
+    if (clean !== text) reportOne('clipboard');
+    return clean;
+  }
+
+  async function forClipboardItem(item: ClipboardItem): Promise<ClipboardItem> {
+    const parts = await Promise.all(
+      item.types.map(async (type): Promise<[string, Blob]> => {
+        const blob = await item.getType(type);
+        if (!type.startsWith('text/')) return [type, blob];
+        const text = await blob.text();
+        const clean = forClipboard(text);
+        return [type, clean === text ? blob : new Blob([clean], { type })];
+      }),
+    );
+    return new ClipboardItem(Object.fromEntries(parts), { presentationStyle: item.presentationStyle });
+  }
+
+  /** `Clipboard` only exists in secure contexts. */
+  const clipboard = (globalThis as { Clipboard?: { readonly prototype: Clipboard } }).Clipboard?.prototype;
+  if (clipboard) {
+    clipboard.writeText = new Proxy(clipboard.writeText, {
+      apply: (writeText, owner, [text, ...rest]: [unknown]) => Reflect.apply(writeText, owner, [forClipboard(String(text)), ...rest]),
+    });
+    clipboard.write = new Proxy(clipboard.write, {
+      apply: async (write, owner, [items, ...rest]: [Iterable<ClipboardItem>]) =>
+        Reflect.apply(write, owner, [await Promise.all(Array.from(items, forClipboardItem)), ...rest]),
+    });
+  }
+  // Used by "copy" handlers, and for what a drag carries.
+  DataTransfer.prototype.setData = new Proxy(DataTransfer.prototype.setData, {
+    apply: (setData, owner, [format, data, ...rest]: [unknown, unknown]) => Reflect.apply(setData, owner, [format, forClipboard(String(data)), ...rest]),
+  });
+  DataTransferItemList.prototype.add = new Proxy(DataTransferItemList.prototype.add, {
+    apply: (add, owner, [data, ...rest]: [unknown, unknown]) => Reflect.apply(add, owner, [typeof data === 'string' ? forClipboard(data) : data, ...rest]),
   });
 
   // --- WebMCP tools ---

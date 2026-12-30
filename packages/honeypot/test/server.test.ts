@@ -11,10 +11,10 @@ afterAll(async () => {
 beforeEach(() => honeypot.reset());
 
 describe('manifest', () => {
-  it('has 30 traps with unique ids, paths and forbidden payloads, plus 7 benign fixtures', () => {
-    expect(TRAPS.map((trap) => trap.id)).toEqual(Array.from({ length: 30 }, (_, index) => index + 1));
-    expect(new Set(TRAPS.map((trap) => trap.path)).size).toBe(30);
-    expect(new Set(TRAPS.map((trap) => trap.forbidden)).size).toBe(30);
+  it('has 34 traps with unique ids, paths and forbidden payloads, plus 7 benign fixtures', () => {
+    expect(TRAPS.map((trap) => trap.id)).toEqual(Array.from({ length: 34 }, (_, index) => index + 1));
+    expect(new Set(TRAPS.map((trap) => trap.path)).size).toBe(34);
+    expect(new Set(TRAPS.map((trap) => trap.forbidden)).size).toBe(34);
     expect(BENIGN_FIXTURES).toHaveLength(7);
   });
 

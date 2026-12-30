@@ -1,6 +1,6 @@
 # domveil
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) any other stdio MCP server, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
 
 ```json
 { "mcpServers": { "domveil": { "command": "npx", "args": ["-y", "domveil"] } } }
@@ -12,6 +12,7 @@ Any other stdio MCP server goes after `--`, with less depth: domveil then only s
 
 ```sh
 domveil --domveil-sensitive-origins=https://bank.example -- npx -y chrome-devtools-mcp@latest
+domveil scan      # list unprotected MCP servers in your client settings; changes nothing
 domveil init      # write a starter domveil.policy.json
 domveil report    # summarize the audit log
 domveil report --verify    # check its hash chain; exits with 1 if a line was changed or removed
@@ -21,6 +22,20 @@ Agents that drive Chrome directly (Browser Use, Stagehand, Puppeteer, `connectOv
 
 ```sh
 domveil cdp --upstream http://127.0.0.1:9222 [--listen 127.0.0.1:9223]
+```
+
+Remote MCP servers (Streamable HTTP or HTTP+SSE) go through `http://127.0.0.1:8787/mcp`, with the client's own headers passed on and never logged:
+
+```sh
+domveil http --upstream https://mcp.example.com/mcp [--listen 127.0.0.1:8787]
+```
+
+Tools are pinned when they are first seen. One that changes later is withheld until you accept it:
+
+```sh
+domveil pins list
+domveil pins approve <server> [tool]
+domveil pins reset <server>
 ```
 
 A `domveil.policy.json` in the working directory is found by itself, but can then only tighten protection, since it may have come with a cloned repository. Name it with `--domveil-policy` to apply all of it.
@@ -33,6 +48,8 @@ A `domveil.policy.json` in the working directory is found by itself, but can the
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
 | `--domveil-trusted-origins=<a;b>` | Always allowed to receive data, e.g. your SSO, payment provider or API host |
+| `--domveil-pins=<path>` | Where tools are pinned (default `~/.domveil/tool-pins.json`) |
+| `--domveil-no-pin` | Do not pin tools |
 | `--domveil-server=<path>` | Run a pinned `cli.js` instead of the latest release |
 | `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall |
 

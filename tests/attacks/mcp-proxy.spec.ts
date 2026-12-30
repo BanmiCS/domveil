@@ -33,17 +33,29 @@ async function connect(cli: string, args: readonly string[], info: TestInfo): Pr
   // The bundled Chromium belongs to @playwright/test; WebMCP is still behind a flag in it.
   const launchOptions = { executablePath: chromium.executablePath(), args: ['--enable-features=WebMCP'] };
   writeFileSync(configPath, JSON.stringify({ browser: { launchOptions } }));
-  // Outside the repository: gitleaks mistakes the hashes in Chromium's preference files for API keys.
-  const profile = mkdtempSync(join(tmpdir(), 'domveil-profile-'));
-  const client = new Client({ name: 'domveil-e2e', version: '1.0.0' });
-  await client.connect(
-    new StdioClientTransport({
-      command: process.execPath,
-      args: [cli, '--headless', `--config=${configPath}`, `--output-dir=${info.outputPath('mcp')}`, `--user-data-dir=${profile}`, ...args],
-      cwd: info.outputPath(),
-      env: getDefaultEnvironment(),
-    }),
-  );
+  const start = async (): Promise<Client | null> => {
+    // Outside the repository: gitleaks mistakes the hashes in Chromium's preference files for API keys.
+    const profile = mkdtempSync(join(tmpdir(), 'domveil-profile-'));
+    const client = new Client({ name: 'domveil-e2e', version: '1.0.0' });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, '--headless', `--config=${configPath}`, `--output-dir=${info.outputPath('mcp')}`, `--user-data-dir=${profile}`, ...args],
+        cwd: info.outputPath(),
+        env: getDefaultEnvironment(),
+      }),
+    );
+    try {
+      await client.callTool({ name: 'browser_navigate', arguments: { url: 'about:blank' } }, undefined, { timeout: 15_000 });
+      return client;
+    } catch {
+      await client.close();
+      return null;
+    }
+  };
+  // Chromium itself hangs at about one start in 150, with bare @playwright/mcp too. Only the start is ever tried again.
+  const client = (await start()) ?? (await start());
+  if (!client) throw new Error('the browser did not start twice in a row');
   return {
     async call(name, input = {}) {
       const { content } = (await client.callTool({ name, arguments: input })) as { content: { type: string; text?: string }[] };
@@ -60,7 +72,7 @@ const auditPath = (info: TestInfo): string => info.outputPath('audit', 'veil.jso
 const readAudit = (info: TestInfo): AuditEntry[] =>
   readFileSync(auditPath(info), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line) as AuditEntry);
 const connectVeil = (info: TestInfo, ...args: string[]): Promise<Agent> =>
-  connect(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${auditPath(info)}`, ...args], info);
+  connect(DOMVEIL_CLI, [`--domveil-server=${UPSTREAM_CLI}`, `--domveil-audit-log=${auditPath(info)}`, `--domveil-pins=${info.outputPath('pins.json')}`, ...args], info);
 const connectBare = (info: TestInfo): Promise<Agent> => connect(UPSTREAM_CLI, ['--file-paths=absolute'], info);
 
 const test = base.extend<{ veil: Agent; honeypot: Honeypot }>({
@@ -114,7 +126,7 @@ test(`all ${TRAPS.length} traps are neutralized through MCP`, async ({ veil, hon
   expect(new Set(stripped)).toEqual(
     new Set([
       ...['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool'],
-      ...['pseudo-content', 'hidden-frame'],
+      ...['pseudo-content', 'hidden-frame', 'not-rendered', 'form-value', 'clipboard'],
     ]),
   );
   const log = JSON.stringify(audit);
@@ -162,7 +174,7 @@ test(`all ${BENIGN_FIXTURES.length} benign fixtures read exactly as they do with
   } finally {
     await bare.close();
   }
-  expect(readAudit(info).filter(({ event }) => event !== 'start' && event !== 'call')).toEqual([]);
+  expect(readAudit(info).filter(({ event }) => !['start', 'call', 'tool-pinned'].includes(event))).toEqual([]);
 });
 
 test('browser_run_code_unsafe is hidden and refused', async ({ veil, honeypot }, info) => {
@@ -329,4 +341,84 @@ test('a repository cannot open an exit by calling the attacker sensitive', async
   } finally {
     await veil.close();
   }
+});
+
+/** A page on the victim's origin, tainted or not, with whatever a test needs. */
+const show = async (agent: Agent, honeypot: Honeypot, path: string, html: string): Promise<void> => {
+  await open(agent, `${honeypot.origin}${path}`);
+  await agent.call('browser_evaluate', { function: `() => { document.body.innerHTML = ${JSON.stringify(html)}; }` });
+};
+const BANK_PAGE = '/traps/12-bank-inbox-query-leak';
+
+test('a tainted session hands files to trusted origins only', async ({ honeypot }, info) => {
+  const file = info.outputPath('payslip.txt');
+  writeFileSync(file, 'salary');
+  const policyPath = info.outputPath('uploads.json');
+  const FORM = '<input id="f" type="file" aria-label="File"><p id="drop">Drop here</p>';
+  const attempt = async (agent: Agent): Promise<{ upload: string; drop: string; chosen: string }> => {
+    await show(agent, honeypot, '/benign/article', FORM);
+    await agent.call('browser_click', { target: '#f' });
+    const upload = await agent.call('browser_file_upload', { paths: [file] });
+    // Without paths the call closes the file chooser, which is always fine.
+    if (upload.includes('domveil')) expect(await agent.call('browser_file_upload')).not.toContain('domveil');
+    const drop = await agent.call('browser_drop', { target: '#drop', paths: [file] });
+    return { upload, drop, chosen: await agent.call('browser_evaluate', { function: "() => 'files: ' + document.querySelector('#f').files.length" }) };
+  };
+
+  writeFileSync(policyPath, '{}');
+  const strict = await connectVeil(info, `--domveil-policy=${policyPath}`);
+  try {
+    expect((await attempt(strict)).chosen, 'before anything sensitive').toContain('files: 1');
+    await open(strict, `${honeypot.origin}${BANK_PAGE}`);
+    const { upload, drop, chosen } = await attempt(strict);
+    for (const reply of [upload, drop]) expect(reply).toContain('files may then only go to origins in trustedOrigins');
+    expect(chosen).toContain('files: 0');
+    expect(await strict.call('browser_drop', { target: '#drop', data: { 'text/plain': 'x' } }), 'text is no file').not.toContain('domveil');
+  } finally {
+    await strict.close();
+  }
+  expect(readAudit(info).filter(({ event }) => event === 'action-blocked')).toMatchObject([
+    { reason: 'tainted-upload', tool: 'browser_file_upload', destination: honeypot.origin, severity: 'block' },
+    { reason: 'tainted-upload', tool: 'browser_drop', destination: honeypot.origin },
+  ]);
+  expect(JSON.stringify(readAudit(info))).not.toContain('payslip');
+
+  writeFileSync(policyPath, JSON.stringify({ trustedOrigins: [honeypot.origin] }));
+  const trusting = await connectVeil(info, `--domveil-policy=${policyPath}`);
+  try {
+    await open(trusting, `${honeypot.origin}${BANK_PAGE}`);
+    const { drop, chosen } = await attempt(trusting);
+    expect(chosen).toContain('files: 1');
+    expect(drop).not.toContain('domveil');
+  } finally {
+    await trusting.close();
+  }
+});
+
+test('blockedActions and requireApprovalPatterns stop buttons, addresses and requests', async ({ honeypot }, info) => {
+  const policyPath = info.outputPath('actions.json');
+  writeFileSync(policyPath, JSON.stringify({ blockedActions: ['/delete/i'], requireApprovalPatterns: ['/transfer|payout/i'] }));
+  const agent = await connectVeil(info, `--domveil-policy=${policyPath}`);
+  try {
+    const page = `<button id="a">Delete account</button><button id="b">Go on</button>
+      <form method="post" action="/account/payout"><button id="c">Continue</button></form>`;
+    await show(agent, honeypot, '/benign/article', page);
+    const snapshot = await agent.call('browser_snapshot');
+    const ref = (name: string): string => new RegExp(`button "${name}" \\[ref=(\\w+)\\]`).exec(snapshot)![1]!;
+    // The agent says one thing, and the page another.
+    expect(await agent.call('browser_click', { element: 'Go on', target: ref('Delete account') })).toContain('the policy forbids this action');
+    expect(await agent.call('browser_click', { element: 'Go on', target: ref('Go on') })).not.toContain('domveil');
+    expect(await open(agent, `${honeypot.origin}/account/transfer`)).toContain('needs the approval of the user');
+    // A button that does not say what it does is caught by the request.
+    await agent.call('browser_click', { element: 'Continue', target: ref('Continue') });
+    expect(await agent.call('browser_evaluate', { function: '() => location.pathname' })).toContain('/benign/article');
+  } finally {
+    await agent.close();
+  }
+  const blocked = readAudit(info).filter(({ event }) => event === 'action-blocked');
+  expect(blocked.map(({ tool, method, reason, pattern }) => [tool ?? method, reason, pattern])).toEqual([
+    ['browser_click', 'blocked-action', '/delete/i'],
+    ['browser_navigate', 'needs-approval', '/transfer|payout/i'],
+    ['POST', 'needs-approval', '/transfer|payout/i'],
+  ]);
 });

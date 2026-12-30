@@ -13,6 +13,8 @@ const REASONS: Readonly<Record<string, string>> = {
   'hidden-frame': 'Hidden frame text',
   'pseudo-content': 'CSS-generated text',
   unicode: 'Smuggled Unicode',
+  'form-value': 'Hidden form value',
+  clipboard: 'Clipboard payload',
 };
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {

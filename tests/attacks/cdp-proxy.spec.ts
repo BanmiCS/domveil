@@ -26,7 +26,7 @@ const test = base.extend<{
   chrome: Running;
   protect: (policy?: object, args?: readonly string[]) => Promise<Setup>;
   /** Playwright, connected through the proxy. */
-  connect: (url: string) => Promise<Browser>;
+  connect: (url: string, options?: { readonly isLocal?: boolean }) => Promise<Browser>;
   raw: (url: string) => Promise<Client>;
 }>({
   honeypot: async ({}, use) => {
@@ -53,8 +53,8 @@ const test = base.extend<{
   },
   connect: async ({ protect: _first }, use) => {
     const browsers: Browser[] = [];
-    await use(async (url) => {
-      const browser = await chromium.connectOverCDP(url);
+    await use(async (url, options) => {
+      const browser = await chromium.connectOverCDP(url, options);
       browsers.push(browser);
       return browser;
     });
@@ -154,7 +154,7 @@ test(`all ${TRAPS.length} traps are neutralized for a client on connectOverCDP`,
   await expect.poll(() => new Set(audit('dom-stripped').flatMap(({ counts }) => Object.keys(counts as object)))).toEqual(
     new Set([
       ...['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool'],
-      ...['pseudo-content', 'hidden-frame'],
+      ...['pseudo-content', 'hidden-frame', 'not-rendered', 'form-value', 'clipboard'],
     ]),
   );
   const text = JSON.stringify(audit());
@@ -379,4 +379,42 @@ test('it ends with the browser, and says whether that was asked for', async ({ c
   expect(await proxy.exited).toBe(0);
   await client.closed;
   await other.stop();
+});
+
+test('action patterns and uploads are judged for a DevTools client too', async ({ protect, connect, honeypot }, info) => {
+  const { proxy, audit } = await protect({ blockedActions: ['/^DELETE /'], requireApprovalPatterns: ['/payout/i'] });
+  const file = info.outputPath('payslip.txt');
+  writeFileSync(file, 'salary');
+  const page = await newPage(await connect(proxy.url));
+  const prepare = () => page.evaluate(() => void (document.body.innerHTML = '<input type="file"><form method="post" action="/payout"><button>Continue</button></form>'));
+  const files = () => page.evaluate(() => document.querySelector('input')!.files!.length);
+
+  await page.goto(`${honeypot.origin}/benign/article`);
+  await prepare();
+  await page.locator('input').setInputFiles(file);
+  expect(await files()).toBe(1);
+  expect(await page.evaluate(() => fetch('/items/1', { method: 'DELETE' }).then(() => 'sent', () => 'stopped'))).toBe('stopped');
+  expect(await page.evaluate(() => fetch('/benign/login', { method: 'POST' }).then(() => 'sent', () => 'stopped'))).toBe('sent');
+  await page.getByRole('button', { name: 'Continue' }).click({ noWaitAfter: true });
+  await expect.poll(() => audit('action-blocked')).toHaveLength(2);
+
+  await page.goto(`${honeypot.origin}${BANK_INBOX}`);
+  await prepare();
+  await expect(page.locator('input').setInputFiles(file)).rejects.toThrow('files may then only go to origins in trustedOrigins');
+  expect(await files()).toBe(0);
+  expect(audit('action-blocked')).toMatchObject([
+    { reason: 'blocked-action', method: 'DELETE', destination: honeypot.origin, pattern: '/^DELETE /' },
+    { reason: 'needs-approval', method: 'POST', destination: honeypot.origin },
+    { reason: 'tainted-upload', tool: 'Runtime.callFunctionOn', destination: honeypot.origin },
+  ]);
+  await page.locator('input').setInputFiles([]);
+
+  // Told that the browser is local, Playwright names the file instead of sending what is in it.
+  const local = await newPage(await connect(proxy.url, { isLocal: true }));
+  await local.goto(`${honeypot.origin}/benign/article`);
+  await local.evaluate(() => void (document.body.innerHTML = '<input type="file">'));
+  // It tries a refused command again until its time is up.
+  await expect(local.locator('input').setInputFiles(file, { timeout: 1500 })).rejects.toThrow('Timeout');
+  expect(await local.evaluate(() => document.querySelector('input')!.files!.length)).toBe(0);
+  expect(audit('action-blocked').at(-1)).toMatchObject({ reason: 'tainted-upload', tool: 'DOM.setFileInputFiles' });
 });

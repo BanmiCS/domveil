@@ -51,7 +51,7 @@ Only after the repo is public and the install line works for a stranger.
 
 - [ ] Someone else follows the README on a clean machine.
 - [ ] Every claim is backed: latency quoted as `packages/core` time on small pages, not as page overhead, no "stops all prompt injection", no claim of protecting Claude in Chrome, Comet or other agents that do not go through the proxy.
-- [ ] **Show HN:** write the title (`Show HN: ...`) and first comment yourself; HN does not want generated text. Cover: the problem, how it works, the 20-trap suite and that you wrote both sides of it, the limitations, and what feedback you want.
+- [ ] **Show HN:** write the title (`Show HN: ...`) and first comment yourself; HN does not want generated text. Cover: the problem, how it works, the 34-trap suite and that you wrote both sides of it, the limitations, and what feedback you want.
 - [ ] **X:** attach `artifacts/demo-split.mp4`. Watch it once more for anything private. Draft to edit:
 
   > Web pages can hide instructions that your browser agent reads and you never see. I built a deterministic firewall for Playwright MCP: it strips hidden text and blocks exfiltration after the session touches a logged-in site. No LLM in the loop. Repo: `<url>`

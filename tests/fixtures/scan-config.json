@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest", "--no-sandbox"],
+      "env": { "PLAYWRIGHT_API_KEY": "fixture-env-value-must-not-appear" }
+    },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/notes"] },
+    "tickets": {
+      "type": "http",
+      "url": "https://mcp.tickets.test/v1/mcp?workspace=fixture-query-value-must-not-appear",
+      "headers": { "Authorization": "Bearer fixture-header-value-must-not-appear" }
+    },
+    "browser": { "command": "npx", "args": ["-y", "domveil", "--", "npx", "-y", "chrome-devtools-mcp@latest"] },
+    "clock": { "command": "uvx", "args": ["mcp-server-time", "--token", "fixture-argument-value-must-not-appear"] }
+  }
+}

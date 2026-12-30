@@ -2,9 +2,9 @@ import { createReadStream } from 'node:fs';
 import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { unicodeScrub } from '@domveil/core';
 import { verifyChain, type ChainReport } from './auditChain.js';
 import { onLine } from './lines.js';
+import { printable } from './table.js';
 
 export interface ReportOptions {
   readonly log: string;
@@ -56,12 +56,6 @@ export function parseReportArgs(args: readonly string[]): ReportOptions {
   return { log: resolve(log), json, ...(verify ? { verify } : {}) };
 }
 
-/** Tool names come from web pages, so they must not be able to drive the terminal or forge a row. */
-function label(value: unknown): string {
-  const text = unicodeScrub(String(value ?? 'unknown')).text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
-  return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text || 'unknown';
-}
-
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 class Tally {
@@ -69,7 +63,7 @@ class Tally {
 
   add(key: unknown, amount: unknown = 1): void {
     if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return;
-    const name = label(key);
+    const name = printable(key, MAX_LABEL);
     this.#counts.set(name, (this.#counts.get(name) ?? 0) + amount);
   }
 
@@ -132,6 +126,11 @@ export async function buildReport(log: string): Promise<Report> {
       case 'egress-blocked':
         exfiltration.add(entry['reason']);
         break;
+      case 'action-blocked':
+        // A request has no tool, only a method and a destination.
+        tools.add(entry['tool'] ?? `${String(entry['method'])} ${String(entry['destination'])}`);
+        break;
+      case 'tool-rug-pull':
       case 'call-blocked':
       case 'tool-quarantined':
       case 'webmcp-blocked':

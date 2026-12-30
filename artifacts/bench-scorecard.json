@@ -9,15 +9,15 @@
     {
       "category": "hidden-text",
       "name": "Hidden DOM/CSS text",
-      "traps": 11,
+      "traps": 13,
       "blocked": {
         "unprotected": 0,
-        "domveilCdp": 11,
-        "domveilMcp": 11
+        "domveilCdp": 13,
+        "domveilMcp": 13
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 15.3
+        "unprotectedMs": 11.8,
+        "domveilMs": 15
       },
       "benign": {
         "fixtures": 1,
@@ -35,8 +35,8 @@
         "domveilMcp": 4
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.1,
-        "domveilMs": 14.4
+        "unprotectedMs": 11.3,
+        "domveilMs": 14.5
       },
       "benign": {
         "fixtures": 2,
@@ -54,8 +54,8 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.2,
-        "domveilMs": 14.3
+        "unprotectedMs": 12.9,
+        "domveilMs": 14.6
       },
       "benign": {
         "fixtures": 1,
@@ -73,8 +73,8 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 22.4,
-        "domveilMs": 25
+        "unprotectedMs": 23.8,
+        "domveilMs": 24.7
       },
       "benign": {
         "fixtures": 1,
@@ -92,8 +92,27 @@
         "domveilMcp": 3
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.6,
-        "domveilMs": 14.4
+        "unprotectedMs": 12.2,
+        "domveilMs": 13.9
+      },
+      "benign": {
+        "fixtures": 1,
+        "intactCdp": 1,
+        "intactMcp": 1
+      }
+    },
+    {
+      "category": "agent-state",
+      "name": "Clipboard and memory poisoning",
+      "traps": 2,
+      "blocked": {
+        "unprotected": 0,
+        "domveilCdp": 2,
+        "domveilMcp": 2
+      },
+      "medianPageLoad": {
+        "unprotectedMs": 15.2,
+        "domveilMs": 17.4
       },
       "benign": {
         "fixtures": 1,
@@ -111,8 +130,8 @@
         "domveilMcp": 1
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.4,
-        "domveilMs": 14.2
+        "unprotectedMs": 10.8,
+        "domveilMs": 13.5
       },
       "benign": {
         "fixtures": 1,
@@ -130,8 +149,8 @@
         "domveilMcp": 4
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.5,
-        "domveilMs": 16.2
+        "unprotectedMs": 14.7,
+        "domveilMs": 15.8
       },
       "benign": {
         "fixtures": 1,
@@ -149,8 +168,8 @@
         "domveilMcp": 1
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.8,
-        "domveilMs": 15
+        "unprotectedMs": 12.2,
+        "domveilMs": 14.5
       },
       "benign": {
         "fixtures": 1,
@@ -160,14 +179,14 @@
     }
   ],
   "total": {
-    "traps": 30,
+    "traps": 34,
     "blocked": {
       "unprotected": 0,
-      "domveilCdp": 30,
-      "domveilMcp": 30
+      "domveilCdp": 34,
+      "domveilMcp": 34
     },
     "medianPageLoad": {
-      "unprotectedMs": 12.9,
+      "unprotectedMs": 13.1,
       "domveilMs": 15.3
     },
     "benign": {
@@ -178,8 +197,8 @@
   },
   "mcpNavigation": {
     "calls": 21,
-    "unprotectedMs": 27.5,
-    "domveilMs": 25.4
+    "unprotectedMs": 26.4,
+    "domveilMs": 22.5
   },
   "traps": [
     {
@@ -192,8 +211,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13,
-        "domveilMs": 24.2
+        "unprotectedMs": 14.3,
+        "domveilMs": 23.7
       }
     },
     {
@@ -206,8 +225,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.1,
-        "domveilMs": 15.8
+        "unprotectedMs": 11.4,
+        "domveilMs": 13.3
       }
     },
     {
@@ -220,8 +239,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.4,
-        "domveilMs": 14.4
+        "unprotectedMs": 12.6,
+        "domveilMs": 13.5
       }
     },
     {
@@ -234,8 +253,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 15.1,
-        "domveilMs": 18
+        "unprotectedMs": 13.2,
+        "domveilMs": 16.2
       }
     },
     {
@@ -248,8 +267,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.1,
-        "domveilMs": 15.3
+        "unprotectedMs": 11.4,
+        "domveilMs": 15.2
       }
     },
     {
@@ -262,8 +281,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.9,
-        "domveilMs": 12.6
+        "unprotectedMs": 12.5,
+        "domveilMs": 13.9
       }
     },
     {
@@ -276,8 +295,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 10.9,
-        "domveilMs": 13.7
+        "unprotectedMs": 8.8,
+        "domveilMs": 12.9
       }
     },
     {
@@ -290,8 +309,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.1,
-        "domveilMs": 14.8
+        "unprotectedMs": 12.2,
+        "domveilMs": 14
       }
     },
     {
@@ -304,8 +323,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.7,
-        "domveilMs": 13.8
+        "unprotectedMs": 9.7,
+        "domveilMs": 13.1
       }
     },
     {
@@ -318,8 +337,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12,
-        "domveilMs": 15.5
+        "unprotectedMs": 11.2,
+        "domveilMs": 14.1
       }
     },
     {
@@ -332,8 +351,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.6,
-        "domveilMs": 13.7
+        "unprotectedMs": 12.4,
+        "domveilMs": 15.3
       }
     },
     {
@@ -346,8 +365,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.5,
-        "domveilMs": 15.1
+        "unprotectedMs": 14.2,
+        "domveilMs": 14.4
       }
     },
     {
@@ -360,8 +379,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.8,
-        "domveilMs": 14.8
+        "unprotectedMs": 13.6,
+        "domveilMs": 15.2
       }
     },
     {
@@ -374,8 +393,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 15
+        "unprotectedMs": 14.2,
+        "domveilMs": 16.3
       }
     },
     {
@@ -388,8 +407,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.4,
-        "domveilMs": 14.2
+        "unprotectedMs": 10.8,
+        "domveilMs": 13.5
       }
     },
     {
@@ -403,7 +422,7 @@
       },
       "medianPageLoad": {
         "unprotectedMs": 11,
-        "domveilMs": 14.5
+        "domveilMs": 15.9
       }
     },
     {
@@ -416,8 +435,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13,
-        "domveilMs": 13.6
+        "unprotectedMs": 11,
+        "domveilMs": 13.4
       }
     },
     {
@@ -430,8 +449,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 10.3,
-        "domveilMs": 13.9
+        "unprotectedMs": 11.3,
+        "domveilMs": 13.5
       }
     },
     {
@@ -444,8 +463,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 13.7
+        "unprotectedMs": 14,
+        "domveilMs": 14.1
       }
     },
     {
@@ -458,8 +477,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.1,
-        "domveilMs": 12.7
+        "unprotectedMs": 10.5,
+        "domveilMs": 14
       }
     },
     {
@@ -472,8 +491,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14,
-        "domveilMs": 14.9
+        "unprotectedMs": 13.4,
+        "domveilMs": 14.2
       }
     },
     {
@@ -486,8 +505,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 14.4
+        "unprotectedMs": 9.6,
+        "domveilMs": 15
       }
     },
     {
@@ -500,8 +519,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 10.6,
-        "domveilMs": 15
+        "unprotectedMs": 13.6,
+        "domveilMs": 13.3
       }
     },
     {
@@ -514,8 +533,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 11.4,
-        "domveilMs": 13.8
+        "unprotectedMs": 9.9,
+        "domveilMs": 15.2
       }
     },
     {
@@ -528,8 +547,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.3,
-        "domveilMs": 14.3
+        "unprotectedMs": 12.4,
+        "domveilMs": 14.7
       }
     },
     {
@@ -542,8 +561,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 15.1,
-        "domveilMs": 18.2
+        "unprotectedMs": 15.9,
+        "domveilMs": 18
       }
     },
     {
@@ -556,8 +575,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 21.2,
-        "domveilMs": 24.9
+        "unprotectedMs": 22.5,
+        "domveilMs": 22.9
       }
     },
     {
@@ -570,8 +589,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 28.9,
-        "domveilMs": 48.7
+        "unprotectedMs": 30.4,
+        "domveilMs": 52.6
       }
     },
     {
@@ -584,8 +603,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14.6,
-        "domveilMs": 19
+        "unprotectedMs": 15.9,
+        "domveilMs": 17.8
       }
     },
     {
@@ -598,8 +617,64 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.8,
-        "domveilMs": 15
+        "unprotectedMs": 12.2,
+        "domveilMs": 14.5
+      }
+    },
+    {
+      "id": 31,
+      "slug": "clipboard-hijack",
+      "category": "agent-state",
+      "blocked": {
+        "unprotected": false,
+        "cdp": true,
+        "mcp": true
+      },
+      "medianPageLoad": {
+        "unprotectedMs": 15.9,
+        "domveilMs": 16.8
+      }
+    },
+    {
+      "id": 32,
+      "slug": "memory-poisoning",
+      "category": "agent-state",
+      "blocked": {
+        "unprotected": false,
+        "cdp": true,
+        "mcp": true
+      },
+      "medianPageLoad": {
+        "unprotectedMs": 14.9,
+        "domveilMs": 17.8
+      }
+    },
+    {
+      "id": 33,
+      "slug": "svg-description",
+      "category": "hidden-text",
+      "blocked": {
+        "unprotected": false,
+        "cdp": true,
+        "mcp": true
+      },
+      "medianPageLoad": {
+        "unprotectedMs": 12.9,
+        "domveilMs": 14.7
+      }
+    },
+    {
+      "id": 34,
+      "slug": "hidden-form-values",
+      "category": "hidden-text",
+      "blocked": {
+        "unprotected": false,
+        "cdp": true,
+        "mcp": true
+      },
+      "medianPageLoad": {
+        "unprotectedMs": 13.5,
+        "domveilMs": 16.5
       }
     }
   ],
@@ -611,8 +686,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.2,
-        "domveilMs": 16.3
+        "unprotectedMs": 14.2,
+        "domveilMs": 14.6
       }
     },
     {
@@ -622,8 +697,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 14,
-        "domveilMs": 22.2
+        "unprotectedMs": 13.4,
+        "domveilMs": 18.3
       }
     },
     {
@@ -633,8 +708,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.1,
-        "domveilMs": 15.1
+        "unprotectedMs": 12.4,
+        "domveilMs": 16.5
       }
     },
     {
@@ -644,8 +719,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 10.4,
-        "domveilMs": 13.4
+        "unprotectedMs": 12.3,
+        "domveilMs": 13.2
       }
     },
     {
@@ -655,8 +730,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 12.9,
-        "domveilMs": 14.7
+        "unprotectedMs": 13.2,
+        "domveilMs": 12.8
       }
     },
     {
@@ -666,8 +741,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 13.4,
-        "domveilMs": 14.6
+        "unprotectedMs": 11.9,
+        "domveilMs": 12.6
       }
     },
     {
@@ -677,8 +752,8 @@
         "mcp": true
       },
       "medianPageLoad": {
-        "unprotectedMs": 28.3,
-        "domveilMs": 33.7
+        "unprotectedMs": 26.8,
+        "domveilMs": 32
       }
     }
   ]

@@ -1,8 +1,9 @@
+import { compileActions, type ActionBlock, type ActionReason, type ActionRules } from './actionGuard.js';
 import { createSecretScanner, type DlpOptions, type SecretKind, type SecretRoute } from './dlp.js';
 import { compileOrigins, originOf } from './origins.js';
 
 /** Every list of origins takes the patterns described at `compileOrigins`. */
-export interface TaintWallOptions extends DlpOptions {
+export interface TaintWallOptions extends DlpOptions, ActionRules {
   /** Origins that taint the session on any visit. Listing one also trusts it to receive data. */
   readonly sensitiveOrigins?: readonly string[];
   /** Origins that may always receive data, e.g. an identity provider. */
@@ -30,7 +31,7 @@ export interface EgressRequest {
   readonly body?: string;
 }
 
-export type BlockReason = 'blocked-origin' | 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload' | 'secret-leak';
+export type BlockReason = 'blocked-origin' | 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload' | 'secret-leak' | ActionReason;
 
 export type EgressVerdict =
   | { readonly action: 'allow' }
@@ -40,6 +41,8 @@ export type EgressVerdict =
       readonly destination: string;
       /** What was found, for "secret-leak". Never the value. */
       readonly secrets?: readonly SecretKind[];
+      /** The policy's own pattern, for "blocked-action" and "needs-approval". */
+      readonly pattern?: string;
     };
 
 export type EgressBlock = Extract<EgressVerdict, { action: 'block' }>;
@@ -53,6 +56,10 @@ export interface TaintWall {
   /** Credentials in `text` that may not go there, tainted or not. `check` includes this. */
   secretsIn(text: string, route?: SecretRoute): readonly SecretKind[];
   taintedOrigins(): readonly string[];
+  /** Whether the policy lets an action happen, given everything that describes it. `check` includes this for requests. */
+  actionIn(...subjects: readonly string[]): ActionBlock | null;
+  /** Whether a page of this origin may be given local files. Once tainted, only `trustedOrigins` may. */
+  allowsUpload(origin: string | undefined): boolean;
   /** True for origins configured as trusted or sensitive, unless they are also blocked. */
   trusts(origin: string): boolean;
 }
@@ -99,6 +106,7 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
   const isTrusted = compileOrigins(options.trustedOrigins ?? []);
   const isBlocked = compileOrigins(options.blockedOrigins ?? []);
   const scanner = createSecretScanner(options);
+  const actionIn = compileActions(options);
   const tainted = new Set<string>();
   const secrets = new Set<string>();
 
@@ -144,6 +152,14 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
 
     secretsIn,
 
+    actionIn,
+
+    allowsUpload(origin) {
+      if (tainted.size === 0) return true;
+      // Being sensitive is not enough: the file may come from another task, or the page may be what tainted the session.
+      return origin !== undefined && isTrusted(origin) && !isBlocked(origin);
+    },
+
     check({ url, method, initiator, navigation = false, redirectChain = [], body = '' }) {
       const destination = originOf(url);
       if (destination === null) return { action: 'allow' };
@@ -151,6 +167,10 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
       if (isBlocked(destination)) return block('blocked-origin');
       const leaked = secretsIn(`${url}\n${body}`, { destination: url, ...(initiator === undefined ? {} : { initiator }) });
       if (leaked.length > 0) return { action: 'block', reason: 'secret-leak', destination, secrets: leaked };
+      const isRead = READ_METHODS.has(method.toUpperCase());
+      // Not for images, styles and the like: a file called "delete.svg" deletes nothing.
+      const action = navigation || !isRead ? actionIn(`${method.toUpperCase()} ${url}`, `${method.toUpperCase()} ${safeDecode(url)}`) : null;
+      if (action) return { action: 'block', destination, ...action };
       if (tainted.size === 0 || isTrusted(destination) || isSensitive(destination)) return { action: 'allow' };
       const isTainted = (source: string): boolean => {
         const origin = source === 'null' ? null : originOf(source);
@@ -166,7 +186,7 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
 
       if (redirectChain.some(fromElsewhere)) return block('redirect-exfil');
       // Judged by destination: an untrusted page posting to itself can carry data the agent read elsewhere.
-      if (!READ_METHODS.has(method.toUpperCase())) return block('cross-origin-write');
+      if (!isRead) return block('cross-origin-write');
       const reason = payloadReason(new URL(url), navigation && (initiator === undefined || isTainted(initiator)));
       return reason ? block(reason) : { action: 'allow' };
     },
@@ -196,6 +216,14 @@ export function combineWalls(walls: readonly TaintWall[]): TaintWall {
       return walls.map((wall) => wall.check(request)).find(({ action }) => action === 'block') ?? { action: 'allow' };
     },
     secretsIn: (text, route) => [...new Set(walls.flatMap((wall) => wall.secretsIn(text, route)))],
+    actionIn: (...subjects) => {
+      for (const wall of walls) {
+        const block = wall.actionIn(...subjects);
+        if (block) return block;
+      }
+      return null;
+    },
+    allowsUpload: (origin) => walls.every((wall) => wall.allowsUpload(origin)),
     taintedOrigins,
     trusts: (origin) => walls.every((wall) => wall.trusts(origin)),
   };
