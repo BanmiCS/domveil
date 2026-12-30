@@ -55,6 +55,8 @@ describe('workspace', () => {
     // npm publishes package.json as it is, development dependencies included.
     expect(read('packages/mcp-proxy/package.json')).not.toMatch(/workspace:|@domveil\//);
     expect(read('packages/mcp-proxy/LICENSE')).toBe(read('LICENSE'));
+    // With a leading "./", npm publish warns that it removed the command.
+    expect(JSON.parse(read('packages/mcp-proxy/package.json'))).toHaveProperty('bin', { domveil: 'dist/cli.js' });
   });
 
   it('runs browser tests in headless Chromium only, without retries', () => {
