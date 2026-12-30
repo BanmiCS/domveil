@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build, defaultServerConditions } from 'vite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openAuditLog } from '../src/audit.js';
 import { canonicalJson, headPath, verifyChain } from '../src/auditChain.js';
@@ -168,8 +169,17 @@ describe('what the chain cannot know', () => {
 
 describe('writing', () => {
   it('several processes share one chain', async () => {
-    const source = fileURLToPath(new URL('../dist/index.js', import.meta.url));
-    // The built package: Node cannot load the sources, which import each other as .js.
+    // Node cannot load the sources, which import each other as .js, and dist/ may be missing or stale.
+    const outDir = join(dirname(log), 'bundle');
+    const conditions = ['domveil-source', ...defaultServerConditions];
+    await build({
+      configFile: false,
+      logLevel: 'warn',
+      resolve: { conditions },
+      ssr: { noExternal: true, resolve: { conditions } },
+      build: { ssr: fileURLToPath(new URL('../src/audit.ts', import.meta.url)), outDir, emptyOutDir: true, rolldownOptions: { output: { entryFileNames: 'audit.mjs' } } },
+    });
+    const source = join(outDir, 'audit.mjs');
     const program = `import { openAuditLog } from ${JSON.stringify(source)}; const audit = openAuditLog(${JSON.stringify(log)}, String(process.pid)); for (let i = 0; i < 40; i += 1) audit('call', { i });`;
     const run = () =>
       new Promise((resolve) => {
