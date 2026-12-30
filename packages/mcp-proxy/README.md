@@ -53,13 +53,22 @@ domveil pins approve <server> [tool]
 domveil pins reset <server>
 ```
 
-After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials, running scripts they have just written and changing shell or agent settings, until 15 minutes after the last browser activity:
+After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials, installing packages they name, running scripts or tests they have just written and changing shell or agent settings, until 15 minutes after the last browser activity:
 
 ```sh
 domveil taint status
 domveil taint clear
 domveil trust add https://api.example    # this origin may always receive data
 ```
+
+The hook reads commands, not what they start. For that, run the agent behind a network proxy that lets a tainted session reach trusted origins only:
+
+```sh
+domveil egress --exec -- claude               # sets HTTPS_PROXY and the like; a program can ignore them
+domveil egress --sandbox --exec -- claude     # macOS: it cannot
+```
+
+Your own policy for all projects is `~/.domveil/policy.json`. `domveil policy preset <default|strict|enterprise|sovereign-ksa>` writes one, `--print` only shows it.
 
 A `domveil.policy.json` in the working directory is found by itself, but can then only tighten protection, since it may have come with a cloned repository. Name it with `--domveil-policy` to apply all of it.
 
@@ -78,6 +87,6 @@ A `domveil.policy.json` in the working directory is found by itself, but can the
 | `--domveil-server=<path>` | Run a pinned `cli.js` instead of the latest release |
 | `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall |
 
-Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions. It does not stop visible text that talks an agent into something, data in ordinary-looking `GET`s, or packages and scripts that an allowed command starts; the [threat model](https://github.com/BanmiCS/domveil#threat-model) has the whole list.
+Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions. It does not stop visible text that talks an agent into something, data in ordinary-looking `GET`s, or, without `domveil egress`, what a script started by an allowed command does; the [threat model](https://github.com/BanmiCS/domveil#threat-model) has the whole list.
 
 MIT

@@ -2,11 +2,12 @@
 
 Nothing here is automated. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
 
-State on 2026-12-30: `domveil` 0.2.0 is on npm and the repository is public. 0.3.0 is packed and tested, but not published. The branch `feat/v1.0-browser-to-shell` still says 0.3.0; its `domveil protect` writes `npx -y domveil` into client settings, which fetches whatever is on npm, so publish before announcing it. The other packages stay `private: true`.
+State on 2026-12-30: the repository is public, and `domveil` 0.1.0 to 0.3.0 are on npm. **The 0.3.0 there was published at 02:24 UTC, before T13 to T19.** This branch still says 0.3.0 but is a different program, and npm never takes a version twice: **bump the version before publishing it.** Until then `npx -y domveil`, which `domveil protect` writes into client settings, fetches the old one without pins, `http`, `hook`, `egress`, presets and the library. The other packages stay `private: true`.
 
 ## 0. Decide first
 
-- [ ] **npm name.** `domveil` returned E404 on 2026-12-30, so nothing is published there. Run `npm view domveil` again right before publishing; npm can still reject look-alike names, and nobody has reserved it for you.
+- [ ] **Version.** Bump all four `package.json` files and the extension's manifest above 0.3.0. `npm view domveil versions` shows what is taken.
+- [ ] Turn on private vulnerability reporting in the settings of the GitHub repository. `SECURITY.md` sends people there, and to an answer within 7 days: change that if you cannot keep it.
 - [ ] Confirm the name "Domveil" is usable for the store and launch.
 - [ ] Confirm the name in `LICENSE` (copied to `packages/mcp-proxy/LICENSE`, and a test keeps them equal).
 
@@ -25,14 +26,12 @@ State on 2026-12-30: `domveil` 0.2.0 is on npm and the repository is public. 0.3
 
 `packages/mcp-proxy` is the package. `@domveil/core` is compiled into it, so there is one thing to publish and no npm scope to own.
 
-- [ ] Add `repository`, `homepage` and `bugs` to `packages/mcp-proxy/package.json` once the GitHub URL exists.
 - [ ] Decide whether to pin the default `@playwright/mcp` version instead of `@latest`.
 - [ ] In `packages/mcp-proxy`: `npm pack --dry-run`. It rebuilds first. Expect only `dist/`, `LICENSE`, `README.md` and `package.json`.
 - [ ] `npm pack`, install the `.tgz` in an empty directory, and run `npx domveil --version` and one real MCP session.
 - [ ] npm account has 2FA.
 - [ ] **GATE:** `npm publish` in `packages/mcp-proxy`. A published version number can never be reused.
 - [ ] Verify from a clean directory with `npx -y domveil --help`.
-- [ ] Remove the "not on npm yet" note from `README.md`.
 
 ## 3. Chrome Web Store
 

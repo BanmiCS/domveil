@@ -16,7 +16,7 @@
     "test:attacks": "pnpm build && playwright test",
     "test:compat": "pnpm build && playwright test --config=playwright.compat.config.ts",
     "demo": "pnpm build && node scripts/record-demo.ts",
-    "bench": "pnpm build && node scripts/bench.ts",
+    "bench": "pnpm build && node scripts/bench.ts && node scripts/bench-html.ts",
     "bench:public": "pnpm build && node scripts/bench-public.ts",
     "icons": "node scripts/make-icons.ts"
   },

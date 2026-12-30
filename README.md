@@ -4,7 +4,7 @@
 
 A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
 
-**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.45 ms** p50, **0.70 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.42 ms** p50, **0.66 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
 
 ## Install
 
@@ -39,7 +39,7 @@ await guard.dispose();  // give the page back
 - Chromium only. Firefox, WebKit and a Puppeteer browser with `pipe: true` are refused with an error.
 - Reports from the page arrive a few milliseconds later, so `isTainted()` can lag right after a navigation.
 - Your own Playwright handlers run first. One that calls `route.continue()` or `route.fulfill()` takes that request away from the guard; use `route.fallback()`.
-- With Puppeteer, uploads through `uploadFile()` are not checked, and sockets are handled as described for [`domveil cdp`](#limitations).
+- With Puppeteer, `uploadFile()` and dropped files are checked where Puppeteer sends the command, because Chrome tells no other DevTools session about an upload. A second client on the same browser is not covered. Sockets are handled as described for [`domveil cdp`](#limitations).
 
 **`scrubHtml(html, options?)`** returns `{ html, counts, owaspCodes, tainted }`. It reads markup, inline styles and `<style>`, and works out what those hide. HTML with nothing to remove comes back byte for byte.
 
@@ -165,9 +165,11 @@ While tainted, it refuses:
 - reading credentials: `~/.ssh`, `~/.aws`, `.env`, `.npmrc`, `.netrc`, keychains, browser logins and cookies, by command or with `Read`, `Grep` and `Glob`; and searches so broad that they would find them, such as `grep -r … ~` or `find /Users`
 - running, sourcing or `chmod +x` of a file that was written since the taint began, by `Write`, `Edit` or a shell redirection
 - changing what runs later or steers agents: `~/.zshrc`, `.git/hooks`, `crontab`, `~/.claude/settings.json`, and domveil's own files
+- installing or running a package that you name now: `npm install x`, `pnpm add`, `npx x`, `uvx`, `pip install x` and the like, unless it is already installed in the project
+- `npm test`, `pytest`, `make` and other project commands once a build or test file, such as `package.json`, `Makefile` or `*.test.ts`, was written since the taint began
 - commands it cannot read, such as `echo … | base64 -d | sh`
 
-`git status`, `git commit`, `npm test`, `rg curl src` and scripts that were there before all pass. So do requests to `localhost`, `127.0.0.1` and `[::1]`, unless there is a credential in them, and to hosts in `trustedOrigins`. API keys and private keys on their way to the network are stopped at any time, tainted or not.
+`git status`, `git commit`, `npm test` with untouched tests, `npm ci`, `rg curl src` and scripts that were there before all pass, unless you choose the [`strict`](#presets) mode. So do requests to `localhost`, `127.0.0.1` and `[::1]`, unless there is a credential in them, and to hosts in `trustedOrigins`. API keys and private keys on their way to the network are stopped at any time, tainted or not.
 
 You are told why, where the instruction came from, and the command that lifts it. The agent gets the reason without the origin, because even a host name can carry an instruction:
 
@@ -187,6 +189,22 @@ domveil trust add https://api.example    # this origin may always receive data; 
 - `domveil trust` keeps its list in `~/.domveil/trusted-origins.json`. It counts like `trustedOrigins` in a policy, for the hook at once and for a proxy from its next start. `blockedOrigins` still wins.
 - `domveil protect` installs it as one file, `~/.domveil/bin/domveil-hook.mjs`, that is started with `node` directly, never through `npx`. By hand, it is `domveil hook --client <claude|cursor>`; `domveil hook --help` lists the events.
 - An answer takes about 40 ms, of which 30 are Node starting ([measured](#benchmark)).
+
+## Everything else on the network
+
+The hook reads a command, not what it starts. `domveil egress` is a proxy for the programs behind it: whatever opens a connection, `python`, `node`, `curl` or a script that a script has written, is judged by the same taint record and the same policy.
+
+```sh
+domveil egress --exec -- claude                      # run an agent, or anything else, behind it
+domveil egress --sandbox --exec -- ./build.sh        # macOS: and refuse every connection that goes around it
+domveil egress --port 8788                           # or leave it running, and set HTTPS_PROXY yourself
+```
+
+- While tainted, a program reaches this machine and `trustedOrigins`, and nothing else. A clean session connects anywhere except to `blockedOrigins`. The record is read again for each request, and open tunnels are cut within a quarter of a second once it changes.
+- Plain HTTP is also searched for [credentials](#credentials) and canaries, in the address, the headers and the body. **HTTPS is not opened**: of an encrypted connection it knows the host and the port.
+- `--exec` sets `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NODE_USE_ENV_PROXY` for the command and passes on its exit code. **These variables are a request**, and a program can ignore them. `--sandbox` has macOS refuse what does; it also keeps the command from writing the taint record and the policy. On Linux, use a container that reaches nothing but the proxy.
+- An agent's own model provider is a host like any other. Trust it, or a tainted agent stops: `domveil trust add https://api.anthropic.com`.
+- It listens on `127.0.0.1` only, does not chain to another proxy, and writes every decision to the audit log as `network-allowed` or `network-blocked`, with the origin and nothing more.
 
 ## Does it work?
 
@@ -213,7 +231,7 @@ What to do:
 
 ## Credentials
 
-Tool arguments, URLs, form posts, request bodies and WebSocket messages are searched for credentials, whether or not the session is tainted: Anthropic, OpenAI, GitHub, AWS and Stripe keys, JWTs, `Bearer` tokens, private keys, and your own `canaries`. Percent, base64 and hex encoding are undone, two layers deep. `enforce` blocks the request, `audit` reports it, and neither writes the secret down.
+Tool arguments, URLs, form posts, request bodies and WebSocket messages are searched for credentials, whether or not the session is tainted: Anthropic, OpenAI, GitHub, AWS and Stripe keys, JWTs, `Bearer` tokens, private keys, and your own `canaries`. Slack, Google, GitLab and npm tokens, Saudi ID numbers and IBANs are added with `extraSecrets`. Percent, base64 and hex encoding are undone, two layers deep. `enforce` blocks the request, `audit` reports it, and neither writes the secret down.
 
 A key may go to the service that issued it, and to `trustedOrigins`. JWTs and `Bearer` tokens may also move within their own site, and a JWT may go to the host it names. If an app sends its token to an API elsewhere, trust that API or list the kind in `allowedSecrets`.
 
@@ -234,9 +252,9 @@ Two lists in the policy stop actions by what they do, tainted or not and on trus
 
 ## Policy
 
-`domveil init` writes a starter `domveil.policy.json`. Name it with `--domveil-policy=domveil.policy.json` and all of it applies.
+`domveil init` writes a starter `domveil.policy.json`. Name it with `--domveil-policy=domveil.policy.json` and all of it applies. For all projects at once, use a [preset](#presets).
 
-Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `blockedActions`, `requireApprovalPatterns`, `canaries` and `blockedCdpMethods`, lower `maxToolOutputBytes` and raise `taintTtlMinutes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit, a shorter taint and any `webhook` or `otlpEndpoint` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
+Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `blockedActions`, `requireApprovalPatterns`, `canaries` and `blockedCdpMethods`, lower `maxToolOutputBytes`, raise `taintTtlMinutes`, and turn on `"taintMode": "strict"`, `extraSecrets`, `requirePins`, `requireAuditIntegrity` and `"scanFailOn": "medium"`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit, a shorter taint, `localOnly` and any `webhook` or `otlpEndpoint` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
 
 ```json
 {
@@ -251,6 +269,12 @@ Without that option, a `domveil.policy.json` in the working directory is still f
   "blockedCdpMethods": [],
   "maxToolOutputBytes": 262144,
   "taintTtlMinutes": 15,
+  "taintMode": "balanced",
+  "extraSecrets": ["slack-token"],
+  "requirePins": false,
+  "requireAuditIntegrity": false,
+  "localOnly": false,
+  "scanFailOn": "high",
   "webhook": { "url": "https://siem.example/ingest", "headers": { "Authorization": "Bearer ..." }, "minSeverity": "warn" },
   "otlpEndpoint": "http://127.0.0.1:4318",
   "otlpHeaders": {}
@@ -262,6 +286,26 @@ Without that option, a `domveil.policy.json` in the working directory is still f
 - `blockedTools` beats `allowedUnsafeTools`, which lifts the built-in block on single tools such as `evaluate_script`.
 - Longer tool output is cut. Images do not count.
 - Unknown keys and wrong types stop domveil from starting. Command-line options override a file you name. The file in use is printed at startup and logged.
+
+### Presets
+
+`~/.domveil/policy.json` is your own policy for the whole machine. It applies in full, to the hook, `egress` and every proxy that is not given another one.
+
+```sh
+domveil policy preset strict --print      # look at it
+domveil policy preset strict              # write it; the file from before is backed up
+domveil protect --preset strict --apply   # the same, together with wrapping your servers
+domveil policy show                       # what is in force here, and where it comes from
+```
+
+| Preset | On top of the one before |
+| --- | --- |
+| `default` | `"taintMode": "balanced"`: builds, tests and `git fetch` go on while tainted |
+| `strict` | `"taintMode": "strict"` for 30 minutes: also no installs from a lockfile, inline code, `git fetch`, `docker build` or web searches, and no build or test after any edit |
+| `enterprise` | 60 minutes; tools must be pinned, a damaged audit log stops work, Slack, Google, GitLab and npm tokens count as credentials, and `scan --ci` fails from medium risk |
+| `sovereign-ksa` | events and remote MCP servers only on this machine or in `trustedOrigins`; Saudi ID numbers and IBANs count as credentials |
+
+Your lists of origins, tools and patterns stay. Exceptions such as `"mode": "audit"` or `allowedSecrets` do not, and it says so. [docs/COMPLIANCE.md](docs/COMPLIANCE.md) maps the last two to NCA ECC, SAMA CSF and PDPL. They support an assessment; they do not certify anything.
 
 ## WebMCP
 
@@ -352,7 +396,7 @@ All other options are passed to the wrapped server.
 | Option | Effect |
 | --- | --- |
 | `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
-| `--domveil-policy=<path>` | Policy file, applied in full. A `./domveil.policy.json` found without this can only tighten |
+| `--domveil-policy=<path>` | Policy file, applied in full (default `~/.domveil/policy.json`, if there is one). A `./domveil.policy.json` found without this can only tighten |
 | `--domveil-webhook=<url>` | Also `POST` audit events here |
 | `--domveil-otlp=<url>` | Also send them as OpenTelemetry logs to this OTLP/HTTP collector |
 | `--domveil-taint-file=<path>` | Taint record for the hook (default `$DOMVEIL_TAINT_FILE` or `~/.domveil/taint-state.json`) |
@@ -391,7 +435,7 @@ With the Playwright preset:
                  actionGuard · dlp · policy · commandGuard
 ```
 
-Other servers get the top box, with URL checks added to it, and `domveil http` is that box for remote ones. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol. `domveil hook` is a separate process that the coding agent starts for each tool call; it shares only the taint record and the audit log with the proxies.
+Other servers get the top box, with URL checks added to it, and `domveil http` is that box for remote ones. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol. `domveil hook` is a separate process that the coding agent starts for each tool call; it shares only the taint record and the audit log with the proxies. `domveil egress` is one more process, for the network. [ARCHITECTURE.md](ARCHITECTURE.md) has the whole data flow, the files, and what is open source.
 
 | Package | Role |
 | --- | --- |
@@ -406,7 +450,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **1733/1733 unit tests**, **307/307 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **2013/2013 unit tests**, **311/311 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -422,14 +466,25 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 34 traps | 0.45 ms | 0.72 ms |
-| 7 benign fixtures | 0.45 ms | 0.62 ms |
-| All 41 | **0.45 ms** | **0.70 ms** |
-| Webmail, 1,541 elements | 5.90 ms | 6.70 ms |
-| Checkout, 2,920 elements | 10.78 ms | 12.63 ms |
-| Code review, 4,405 elements | 16.91 ms | 20.94 ms |
+| 34 traps | 0.42 ms | 0.68 ms |
+| 7 benign fixtures | 0.43 ms | 0.57 ms |
+| All 41 | **0.42 ms** | **0.66 ms** |
+| Webmail, 1,541 elements | 5.58 ms | 6.06 ms |
+| Checkout, 2,920 elements | 10.13 ms | 10.76 ms |
+| Code review, 4,405 elements | 14.84 ms | 15.57 ms |
 
 Time grows with the size of the page, by about 4 ms per 1,000 elements, so a first look stays below 5 ms only up to roughly 1,200 elements. These pages were already laid out, in a warm browser. A scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
+
+`scrubHtml` on generated pages in the style of a React application, 40 runs each. A page in which nothing is suspicious takes a shorter way:
+
+| Page | p50 | p95 |
+| --- | --- | --- |
+| 550 KB, clean | 39.7 ms | 46.4 ms |
+| 550 KB, one hidden line | 72.1 ms | 86.5 ms |
+| 1.5 MB, clean | 98.6 ms | 117.6 ms |
+| 1.5 MB, one hidden line | 192.1 ms | 212.8 ms |
+
+That is in a warm process. The first call of a process takes about twice as long.
 
 After that, a page of more than 300 elements is not looked at as a whole for every change. Only what has changed is, and a look at the whole page follows once it has been quiet for 150 ms, or after half a second, in slices of about 5 ms.
 
@@ -447,12 +502,13 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 
 | Stopped by rule | How | Cost |
 | --- | --- | --- |
-| Instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.45 ms p50 on small pages; about 4 ms per 1,000 elements |
-| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 0.2 s for 550 KB |
+| Instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.42 ms p50 on small pages; about 4 ms per 1,000 elements |
+| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 40 to 72 ms for 550 KB, 99 to 192 ms for 1.5 MB |
 | Data leaving a tainted session: cross-origin writes, redirects, long or encoded query strings, uploads | Request refused | about 0.02 ms of rules per request, 8 ms for a 1 MB body; [page loads](#benchmark) take a few ms longer |
 | Known API keys, private keys and your canaries in plain text, tainted or not | Request or command refused | part of the same check |
 | Poisoned page tools, and tools that change after you approved them | Withheld | part of the same check |
-| A tainted agent using `curl`, `ssh` or `git push`, reading credential files, or running a script it has just written | Hook refuses the call | about 40 ms per call, 30 of them Node starting |
+| A tainted agent using `curl`, `ssh` or `git push`, reading credential files, installing a package it names, or running a script or tests it has just written | Hook refuses the call | about 40 ms per call, 30 of them Node starting |
+| Any program behind `domveil egress` connecting somewhere you do not trust while tainted, whatever started it | Connection refused | one local hop |
 
 | **Not** stopped | Why |
 | --- | --- |
@@ -460,8 +516,10 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 | Data in an ordinary-looking `GET`, a few words at a time | Nothing tells it from browsing |
 | Anything leaving an untainted session that is no credential | No sign that it is private. List your `sensitiveOrigins` |
 | A credential that a page's script has encoded, and passwords | No pattern knows them |
-| `npm install evil`, `npx evil`, or `npm test` after the tests were edited | The hook reads the command, not what it starts |
-| Scripts that another script or a build has written | The hook only sees what the agent writes itself |
+| Source code, other than tests and build files, that was edited while tainted and is then run by `npm test` | Refusing that would stop ordinary work. `strict` does refuse it |
+| Scripts that another script or a build has written, without `domveil egress` | The hook only sees what the agent writes itself |
+| Programs that ignore the proxy variables, without `--sandbox` | Nothing makes them ask |
+| A secret inside HTTPS from a clean session, for `domveil egress` | It does not open TLS |
 | `grep -r … .` showing the project's own `.env` | It would stop ordinary work. Sending it away is refused |
 | Well-disguised code in an allowed interpreter | Shell and Python can hide anything from a reader |
 | Tool calls while the client cannot start the hook | The client lets them pass; `domveil doctor` notices |
@@ -488,7 +546,8 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 - The extension does **not** block network requests; only the proxy does.
 - The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too. `chrome-devtools-mcp` was tried by hand at 1.17.0 and is not part of the test suite.
 
-- The hook reads commands, not what they start. A link inside a directory that is searched as a whole is not followed. It knows the files that an agent wrote while tainted, but not those that a script or a build wrote, and it lets `npm test` run even if the tests were just edited. Installing or running a package by name (`npm install x`, `npx x`) is allowed, and well-disguised code gets past it. `grep -r … .` in a project also reads the `.env` in it; sending that away is what is stopped then.
+- The hook reads commands, not what they start. A link inside a directory that is searched as a whole is not followed. It knows the files that an agent wrote while tainted, but not those that a script or a build wrote. Well-disguised code gets past it, and so do edited tests that a `git commit` hook runs. `domveil egress` is there for what these do on the network. `grep -r … .` in a project also reads the `.env` in it; sending that away is what is stopped then.
+- `domveil egress` cannot tell which program asks, does not see a host that hides behind another one at the same CDN, and cannot use `--sandbox` inside another sandbox.
 - The hook only knows what a domveil proxy or its own look at a tool result has noticed. If the client cannot start it at all, for example because Node is missing, the client lets the call pass.
 - On a page of more than 300 elements, text that a change hides from somewhere else, by `:has()` or by moving things around, stays readable until the next look at the whole page, usually for less than a second.
 - The `title` of a visible link that begins with the link's own text, such as a full commit message, is only removed if it addresses an agent, asks for a secret, names a destination or matches a known phrase. Elsewhere, a long label that gives any order is.
@@ -512,7 +571,7 @@ pnpm typecheck
 pnpm test                                    # unit tests, attack suite and compatibility suite
 pnpm test:compat                             # only the three large applications
 pnpm --filter @domveil/honeypot start       # browse the traps yourself (build first)
-pnpm bench                                   # latency of the core, and scores
+pnpm bench                                   # latency of the core and of scrubHtml, and scores
 pnpm bench:public                            # before and after, writes BENCHMARK.md
 pnpm demo                                    # re-record the video (needs FFmpeg, macOS)
 ```
