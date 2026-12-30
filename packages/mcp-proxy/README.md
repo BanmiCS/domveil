@@ -78,6 +78,6 @@ A `domveil.policy.json` in the working directory is found by itself, but can the
 | `--domveil-server=<path>` | Run a pinned `cli.js` instead of the latest release |
 | `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall |
 
-Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions. It does not stop visible text that talks an agent into something, data in ordinary-looking `GET`s, or packages and scripts that an allowed command starts; the [threat model](https://github.com/ab4nmi/domveil#threat-model) has the whole list.
+Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions. It does not stop visible text that talks an agent into something, data in ordinary-looking `GET`s, or packages and scripts that an allowed command starts; the [threat model](https://github.com/BanmiCS/domveil#threat-model) has the whole list.
 
 MIT

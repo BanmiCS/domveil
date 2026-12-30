@@ -1,7 +1,7 @@
 # Privacy Policy — domveil
 
 **Effective Date:** December 30, 2026  
-**Repository:** https://github.com/ab4nmi/domveil  
+**Repository:** https://github.com/BanmiCS/domveil  
 **License:** MIT
 
 ## Summary
@@ -31,8 +31,8 @@ To protect AI browser agents and users from hidden prompt injections, the domvei
 
 ## Verification & Open Source
 
-domveil is MIT-licensed open-source software. Anyone can inspect the complete extension source code (`packages/extension` and `packages/core`) at https://github.com/ab4nmi/domveil.
+domveil is MIT-licensed open-source software. Anyone can inspect the complete extension source code (`packages/extension` and `packages/core`) at https://github.com/BanmiCS/domveil.
 
 ## Contact
 
-For privacy or security questions, open an issue on the project repository: https://github.com/ab4nmi/domveil/issues.
+For privacy or security questions, open an issue on the project repository: https://github.com/BanmiCS/domveil/issues.

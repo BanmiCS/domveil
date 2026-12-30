@@ -11,6 +11,15 @@
     "security"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/BanmiCS/domveil#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BanmiCS/domveil.git",
+    "directory": "packages/mcp-proxy"
+  },
+  "bugs": {
+    "url": "https://github.com/BanmiCS/domveil/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
