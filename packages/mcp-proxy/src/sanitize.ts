@@ -1,4 +1,4 @@
-import { isHostileLabel, looksLikeInjection, poisonsMemory, REDACTED, unicodeScrub } from '@domveil/core';
+import { credentialFileIn, isHostileLabel, looksLikeInjection, poisonsMemory, REDACTED, unicodeScrub } from '@domveil/core';
 
 export { REDACTED };
 
@@ -38,15 +38,21 @@ function redact(line: string): string {
 }
 
 /** Cleans tool output. Visibility is unknown here, so only invisible Unicode and text addressing an agent are removed. */
-export function sanitizeText(input: string): Sanitized {
+export function sanitizeText(input: string, isAlsoHostile: (line: string) => boolean = () => false): Sanitized {
   const { text, removed } = unicodeScrub(input);
   let redacted = 0;
   let memory = 0;
   const lines = text.split('\n').map((line) => {
-    if (!isHostile(line)) return line;
+    if (!isHostile(line) && !isAlsoHostile(line)) return line;
     redacted += 1;
     if (poisonsMemory(line.replace(/\\[nrt]/g, ' '))) memory += 1;
     return redact(line);
   });
   return { text: lines.join('\n'), unicode: removed.tag + removed.bidi + removed['zero-width'], redacted, memory };
 }
+
+/**
+ * The same for what a server says about its own tools. There, naming a credential file is enough, whatever the words
+ * around it: a page may explain `~/.ssh`, but a tool has no reason to tell an agent about it.
+ */
+export const sanitizeToolText = (input: string): Sanitized => sanitizeText(input, (line) => credentialFileIn(line) !== null);

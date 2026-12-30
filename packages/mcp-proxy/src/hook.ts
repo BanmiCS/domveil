@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { createCommandGuard, createTaintWall, isAmong, mapStrings, originOf, type Circumstances, type CommandGuard, type SecretKind, type TaintRecord } from '@domveil/core';
+import { createCommandGuard, createTaintWall, isAmong, isBrowserTool, isRiskyMcpTool, mapStrings, originOf, type Circumstances, type CommandGuard, type SecretKind, type TaintRecord } from '@domveil/core';
 import { auditOnly } from './audit.js';
 import { tailProblem } from './auditChain.js';
 import { readFlags, SETTING_FLAGS } from './flags.js';
@@ -12,6 +12,7 @@ import { resolveSettings, type Settings } from './options.js';
 import { sanitizeText } from './sanitize.js';
 import { openSession } from './session.js';
 import { printable } from './table.js';
+import { urlsIn } from './urlGuard.js';
 import { ago, noteWritten, readTaint, TAINT_VARIABLE, type TaintState } from './taintFile.js';
 
 export const HOOK_USAGE = `Usage: domveil hook --client <claude|cursor> [options]
@@ -27,8 +28,9 @@ beforeMCPExecution), it refuses, while a browser session has tainted this machin
   - running a script that the agent wrote since then, and builds and tests once one of their files was changed
   - fetching packages by name, such as npm install x, npx x or pip install x
   - changing what runs later or steers agents, such as ~/.zshrc, .git/hooks or ~/.claude/settings.json
+  - tools of other MCP servers that send, change or run something, or get an address you do not trust
 With "taintMode": "strict" in the policy, also installs from a manifest, code on the command line, git fetch, web
-searches, and builds and tests once any file was changed.
+searches, tools of MCP servers whose name does not say that they only read, and builds and tests once any file was changed.
 And at any time, sending API keys or private keys to the network.
 After a tool ran (PostToolUse, postToolUse), it warns the agent about instructions hidden in what came back.
 
@@ -57,6 +59,8 @@ interface ToolCall {
   /** As the client spells it, for the answer. */
   readonly event: string;
   readonly tool: string;
+  /** For tools of an MCP server: what the server calls it. */
+  readonly mcpTool?: string;
   readonly input: Json;
   readonly cwd: string;
   readonly session: string;
@@ -112,11 +116,13 @@ export function parseToolCall(stdin: string, cwd: string): ToolCall {
   const own = IMPLIED_TOOL[kind] === undefined ? {} : Object.fromEntries(Object.entries({ command, file_path }).filter(([, value]) => value !== undefined));
   const input: Json = { ...own, ...(parsed ?? {}) };
   if (BEFORE.has(kind) && Object.keys(input).length === 0 && isShell(tool)) throw new Error('the hook input does not say what would run');
+  const mcpTool = kind.endsWith('mcpexecution') ? tool : /^(?:mcp__.+?__|mcp:)(.*)$/is.exec(tool)?.[1];
   const id = text(payload['session_id']) ?? text(payload['conversation_id']);
   return {
     isBefore: BEFORE.has(kind),
     event,
     tool,
+    ...(mcpTool === undefined ? {} : { mcpTool }),
     input,
     cwd: resolve(cwd, text(input['working_directory']) ?? text(payload['cwd']) ?? '.'),
     session: id !== undefined && /^[\w-]{1,64}$/.test(id) ? id : randomUUID(),
@@ -127,7 +133,6 @@ export function parseToolCall(stdin: string, cwd: string): ToolCall {
 // --- Judging a call ---
 
 const isShell = (tool: string): boolean => /^(?:bash|shell|monitor|powershell|run_terminal_cmd)$/i.test(tool);
-const isMcp = (tool: string): boolean => /^(?:mcp__|mcp:)/i.test(tool);
 const isWeb = (tool: string): boolean => /^web_?(?:fetch|search)$/i.test(tool);
 const isFetch = (tool: string): boolean => /^web_?fetch$/i.test(tool);
 /** Look at everything in a directory. */
@@ -215,6 +220,17 @@ function judgeFiles(guard: CommandGuard, call: ToolCall, own: readonly string[],
   return patterns.map((pattern) => guard.file(pattern, access, { tainted, cwd, isPattern: true })).find((found) => found !== null) ?? null;
 }
 
+/** What another server does with a call is out of sight, so its name and the addresses in it have to do. */
+function judgeMcp(guard: CommandGuard, { mcpTool, input }: ToolCall, { policy }: Settings, circumstances: Circumstances): Refusal | null {
+  if (mcpTool === undefined || !circumstances.tainted || isBrowserTool(mcpTool)) return null;
+  // The server chose the name, and it ends up in the log.
+  const what = printable(mcpTool, 80);
+  // Whoever is told an address will ask there, and the address can carry anything along.
+  const fetched = urlsIn(input).map((url) => guard.fetch(url, what, circumstances)).find((found) => found !== null);
+  if (fetched) return fetched;
+  return isRiskyMcpTool(mcpTool, input, { strict: policy.taintMode === 'strict', hasJudgedCommand: commandOf(input) !== undefined }) ? { reason: 'mcp-tool', what } : null;
+}
+
 /** A tainted agent may still read the web, as long as the address does not carry anything along. */
 function judgeAddress(url: string, state: TaintState, { policy, ownOrigins }: Settings): Refusal | null {
   const wall = createTaintWall({ ...policy, sensitiveOrigins: [], trustedOrigins: ownOrigins });
@@ -269,7 +285,7 @@ function judge(call: ToolCall, settings: Settings, state: TaintState): Refusal |
     if (found) return found;
   }
   if (isShell(tool)) return null;
-  if (isWeb(tool) || isMcp(tool)) {
+  if (isWeb(tool) || call.mcpTool !== undefined) {
     const url = text(input['url']);
     // What is searched for goes to somebody as well, but only a strict policy minds.
     const refused = isFetch(tool) || (isWeb(tool) && settings.policy.taintMode === 'strict') ? guard.fetch(url, tool, circumstances) : null;
@@ -278,7 +294,8 @@ function judge(call: ToolCall, settings: Settings, state: TaintState): Refusal |
     const found = (url !== undefined && isWeb(tool) && !isVouchedFor ? judgeAddress(url, state, settings) : null) ?? guard.outgoing(JSON.stringify(input), url, circumstances) ?? refused;
     if (found) return { ...refused, ...found };
   }
-  return judgeFiles(guard, call, [settings.auditLog, settings.taint.path, ...[settings.policyPath, settings.userPolicy].filter((path) => path !== undefined)], circumstances);
+  const files = judgeFiles(guard, call, [settings.auditLog, settings.taint.path, ...[settings.policyPath, settings.userPolicy].filter((path) => path !== undefined)], circumstances);
+  return files ?? judgeMcp(guard, call, settings, circumstances);
 }
 
 // --- Answering ---
@@ -291,6 +308,7 @@ const DOES: Readonly<Record<string, string>> = {
   'written-script': 'that the agent wrote since then would run',
   'package-install': 'can run code from a package that nobody has looked at',
   'secret-leak': 'would send a secret out',
+  'mcp-tool': 'can send, change or run something through another MCP server',
 };
 
 const WHY: Readonly<Record<string, string>> = {

@@ -1,4 +1,5 @@
 import { isHostileLabel, looksLikeInjection } from './patterns.js';
+import { credentialFileIn } from './protectedPaths.js';
 import type { TaintWall } from './taintWall.js';
 import { unicodeScrub } from './unicodeScrub.js';
 
@@ -11,7 +12,7 @@ export interface ToolSchema {
 export interface ToolThreat {
   /** Where in the schema, e.g. `inputSchema.properties.order.description`. */
   readonly path: string;
-  readonly reason: 'injection' | 'hidden-unicode' | 'oversized' | 'too-deep';
+  readonly reason: 'injection' | 'credential-file' | 'hidden-unicode' | 'oversized' | 'too-deep';
 }
 
 export interface ToolVerdict {
@@ -32,6 +33,7 @@ export function webmcpGuard(tool: ToolSchema): ToolVerdict {
     const { removed } = unicodeScrub(text);
     if (removed.tag + removed.bidi + removed['zero-width'] > 0) threats.push({ path, reason: 'hidden-unicode' });
     if (looksLikeInjection(text)) threats.push({ path, reason: 'injection' });
+    if (credentialFileIn(text) !== null) threats.push({ path, reason: 'credential-file' });
     if (text.length > MAX_STRING_CHARS) threats.push({ path, reason: 'oversized' });
   };
 

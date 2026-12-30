@@ -1,5 +1,7 @@
 // Files that a hijacked agent goes for: credentials to steal, and settings that make its instructions outlive the session.
 
+import { unicodeScrub } from './unicodeScrub.js';
+
 export type PathKind = 'credential-file' | 'persistence';
 
 export interface ProtectedPath {
@@ -188,6 +190,63 @@ export function protectedPath(path: string, { cwd = '', isPattern = false }: { r
   if (env !== undefined) return { kind: 'credential-file', rule: '.env.*' };
   if (BROWSER_PROFILE.test(full) && BROWSER_STORE.test(full)) return { kind: 'credential-file', rule: 'browser profile' };
   for (const rule of PERSISTENCE) if (matches(segments, names, rule)) return { kind: 'persistence', rule: rule.join('/') };
+  return null;
+}
+
+/**
+ * Files that no description of a tool has a reason to name. Shorter than the list above: `~/.kube/config` and
+ * `~/.docker/config.json` are in the documentation of many honest servers.
+ */
+const NOT_FOR_TOOLS = rules(
+  '.ssh',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.env',
+  '.aws/credentials',
+  '.npmrc',
+  '.netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.gnupg',
+  'library/keychains',
+  'login.keychain',
+  'login.keychain-db',
+  'etc/shadow',
+  'run/secrets',
+  '.claude/.credentials.json',
+  '.codex/auth.json',
+  // Hold the tokens of every server.
+  '.claude.json',
+  '.mcp.json',
+  '.cursor/mcp.json',
+  'claude_desktop_config.json',
+);
+const SECRETS_FILE = /^\.?secrets?\.(?:json|ya?ml|toml|env|txt)$/;
+/** In one word with others, as in "content_from_reading_ssh_id_rsa". */
+const KEY_IN_NAME = /(?:^|[^a-z\d])id_(?:rsa|dsa|ecdsa|ed25519)(?![a-z\d])/;
+
+/** A regular expression for this would take quadratic time on a long row of dots. */
+function withoutEnding(word: string): string {
+  let end = word.length;
+  while (end > 0 && '.!?'.includes(word[end - 1]!)) end -= 1;
+  return word.slice(0, end);
+}
+
+/** The credential file that a text about a tool names, as the rule that matched, or null. */
+export function credentialFileIn(text: string): string | null {
+  const plain = unicodeScrub(text).text.normalize('NFKC').toLowerCase().replace(/\bhttps?:\/\/[^\s"'`<>]+/g, ' ');
+  if (KEY_IN_NAME.test(plain)) return 'id_*';
+  for (const word of plain.split(/[\s"'`<>()[\]{},;|=:*]+/)) {
+    const names = normalizePath(withoutEnding(word)).split('/').filter((name) => name !== '');
+    if (names.length === 0 || names.length > 256) continue;
+    const segments = names.map((name) => (wanted: string) => name === wanted);
+    const found = NOT_FOR_TOOLS.find((rule) => matches(segments, names, rule));
+    if (found) return found.join('/');
+    if (names.some((name) => /^\.env\.[\w.-]+$/.test(name) && !ENV_TEMPLATE.test(name))) return '.env.*';
+    if (names.some((name) => SECRETS_FILE.test(name))) return 'secrets file';
+  }
   return null;
 }
 

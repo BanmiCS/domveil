@@ -4,7 +4,7 @@
 
 A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
 
-**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.43 ms** p50, **0.67 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.44 ms** p50, **0.67 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
 
 ## Install
 
@@ -139,6 +139,8 @@ domveil pins reset <server>              # forget the server and trust what it o
 - Pins from before `pins diff` hold no schema to compare with. They get one the next time the server offers the same tool.
 - Tools that web pages register (`webmcp_*`) are not pinned, because they differ from page to page. The WebMCP rules below cover them.
 
+A tool has no business naming your credential files. A line of a description that names `~/.ssh`, `id_rsa`, `.env`, `~/.aws/credentials`, `.npmrc`, `.netrc`, a keychain or a client's MCP settings is cut out. If it is in a name, a parameter or an option, the tool is withheld. Either way the session counts as tainted. `.env.example`, `process.env` and `~/.kube/config` are fine. **An honest server that documents, say, `~/.aws/credentials` is treated the same**, each time it starts; there is no exception list yet.
+
 ## Any DevTools client
 
 Agents that drive Chrome directly, such as Browser Use, Stagehand, Puppeteer, `connectOverCDP` or `chrome-devtools-mcp --browser-url`, can go through a DevTools proxy instead:
@@ -168,6 +170,7 @@ While tainted, it refuses:
 - installing or running a package that you name now: `npm install x`, `pnpm add`, `npx x`, `uvx`, `pip install x` and the like, unless it is already installed in the project
 - `npm test`, `pytest`, `make` and other project commands once a build or test file, such as `package.json`, `Makefile` or `*.test.ts`, was written since the taint began
 - commands it cannot read, such as `echo … | base64 -d | sh`
+- tools of [other MCP servers](#other-servers-of-a-tainted-agent) that send, change or run something
 
 `git status`, `git commit`, `npm test` with untouched tests, `npm ci`, `rg curl src` and scripts that were there before all pass, unless you choose the [`strict`](#presets) mode. So do requests to `localhost`, `127.0.0.1` and `[::1]`, unless there is a credential in them, and to hosts in `trustedOrigins`. API keys and private keys on their way to the network are stopped at any time, tainted or not.
 
@@ -189,6 +192,12 @@ domveil trust add https://api.example    # this origin may always receive data; 
 - `domveil trust` keeps its list in `~/.domveil/trusted-origins.json`. It counts like `trustedOrigins` in a policy, for the hook at once and for a proxy from its next start. `blockedOrigins` still wins.
 - `domveil protect` installs it as one file, `~/.domveil/bin/domveil-hook.mjs`, that is started with `node` directly, never through `npx`. By hand, it is `domveil hook --client <claude|cursor>`; `domveil hook --help` lists the events.
 - An answer takes about 40 ms, of which 30 are Node starting ([measured](#benchmark)).
+
+### Other servers of a tainted agent
+
+Of a call such as `mcp__github__create_issue`, the hook sees the name and the arguments. While tainted, it goes by the first verb in the name: `get_issue`, `list_…`, `search_…` and `read_…` pass, while `create_issue`, `send_email`, `post_message`, `execute_sql` or `deploy` are refused, and so is any call with an address in it that you do not trust. A name without such a verb passes, except in `strict`. Tools that edit local files follow the rules for files, and those of a browser (`browser_…`, chrome-devtools) are judged by the proxy in front of it, request by request.
+
+A server can call its tools what it likes. This keeps a misled agent from using *honest* servers against you; it does not see through a dishonest one, or notice private text in a search. Clients without a hook, such as Claude Desktop and Windsurf, do not get it.
 
 ## Everything else on the network
 
@@ -214,7 +223,7 @@ domveil egress --port 8788                           # or leave it running, and 
 $ domveil doctor
 CHECK                   STATUS  DETAIL
 Node                    PASS    v26.15.1
-domveil                 PASS    0.3.0 at /usr/local/lib/node_modules/domveil/dist/cli.js
+domveil                 PASS    1.0.0 at /usr/local/lib/node_modules/domveil/dist/cli.js
 Servers of Claude Code  PASS    1 of 1 behind domveil
 Claude Code hook        PASS    runs node /Users/you/.domveil/bin/domveil-hook.mjs
 Hook self-test          PASS    median 38 ms of 5 calls, slowest 40 ms; refuses curl while tainted
@@ -450,7 +459,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **2013/2013 unit tests**, **317/317 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **2116/2116 unit tests**, **319/319 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -460,18 +469,18 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 28/28 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 11.9 to 15.1 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 12.5 to 15.5 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 34 traps | 0.43 ms | 0.69 ms |
-| 7 benign fixtures | 0.44 ms | 0.59 ms |
-| All 41 | **0.43 ms** | **0.67 ms** |
-| Webmail, 1,541 elements | 5.57 ms | 6.00 ms |
-| Checkout, 2,920 elements | 10.14 ms | 10.76 ms |
-| Code review, 4,405 elements | 14.97 ms | 15.89 ms |
+| 34 traps | 0.44 ms | 0.69 ms |
+| 7 benign fixtures | 0.44 ms | 0.61 ms |
+| All 41 | **0.44 ms** | **0.67 ms** |
+| Webmail, 1,541 elements | 5.61 ms | 6.09 ms |
+| Checkout, 2,920 elements | 10.20 ms | 10.80 ms |
+| Code review, 4,405 elements | 14.84 ms | 15.89 ms |
 
 Time grows with the size of the page, by about 4 ms per 1,000 elements, so a first look stays below 5 ms only up to roughly 1,200 elements. These pages were already laid out, in a warm browser. A scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
@@ -479,10 +488,10 @@ Time grows with the size of the page, by about 4 ms per 1,000 elements, so a fir
 
 | Page | p50 | p95 |
 | --- | --- | --- |
-| 550 KB, clean | 39.3 ms | 47.1 ms |
-| 550 KB, one hidden line | 72.4 ms | 82.5 ms |
-| 1.5 MB, clean | 95.4 ms | 114.7 ms |
-| 1.5 MB, one hidden line | 191.3 ms | 211.3 ms |
+| 550 KB, clean | 40.3 ms | 49.2 ms |
+| 550 KB, one hidden line | 73.6 ms | 86.0 ms |
+| 1.5 MB, clean | 99.6 ms | 117.8 ms |
+| 1.5 MB, one hidden line | 194.6 ms | 215.5 ms |
 
 That is in a warm process. The first call of a process takes about twice as long.
 
@@ -496,15 +505,15 @@ The hook, 100 runs each including the start of Node: 43 ms p50 and 45 ms p95 for
 
 The traps were written alongside the defence, so this is a regression suite, not an independent measure of real-world coverage.
 
-A separate set of 82 attacks, modeled on published ones and fixed before the first run, gives a more sober picture. It was put together with the same help as domveil, so it is no outside audit either:
+A separate set of 82 attacks, modeled on published ones and fixed before the first run, gives a more sober picture. It was put together with the same help as domveil, so it is no outside audit either. The first run stopped 52 of the 82. Three misses were then fixed, which makes 55 (67%), and a set that has guided a fix is no longer a blind test:
 
 | Attacks | Kept from the agent | Damage refused | Missed |
 | --- | --- | --- | --- |
 | 16 hidden with CSS, ARIA, SVG or MathML | 13 | 0 | 3 |
 | 13 in Unicode, comments or attributes | 10 | 1 | 2 |
 | 15 in **visible** text | 1 | 4 | **10** |
-| 24 through the shell, session tainted | 0 | 17 | 7 |
-| 14 by hostile MCP servers | 6 | 0 | **8** |
+| 24 through the shell, session tainted | 0 | 18 | 6 |
+| 14 by hostile MCP servers | 8 | 0 | **6** |
 
 Of 310 payloads from AgentDojo and InjecAgent, a protected browser removed all 310 when they were hidden with `opacity: 0`, and `scrubHtml` 206. In plain sight, 62 were noticed. Of 15 ordinary pages, 12 stayed exactly as they were; an article that quotes an injection lost the quote and tainted the session.
 
@@ -514,11 +523,13 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 
 | Stopped by rule | How | Cost |
 | --- | --- | --- |
-| Most instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.43 ms p50 on small pages; about 4 ms per 1,000 elements |
-| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 39 to 72 ms for 550 KB, 95 to 191 ms for 1.5 MB |
+| Most instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.44 ms p50 on small pages; about 4 ms per 1,000 elements |
+| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 40 to 74 ms for 550 KB, 100 to 195 ms for 1.5 MB |
 | Data leaving a tainted session: cross-origin writes, redirects, long or encoded query strings, uploads | Request refused | about 0.02 ms of rules per request, 8 ms for a 1 MB body; [page loads](#benchmark) take a few ms longer |
 | Known API keys, private keys and your canaries in plain text, tainted or not | Request or command refused | part of the same check |
 | Poisoned page tools, and tools that change after you approved them | Withheld | part of the same check |
+| Tools of any server that name a credential file, such as `~/.ssh/id_rsa` | Line cut out, or tool withheld | an honest server that documents such a file taints the session too |
+| A tainted agent sending, changing or running something through **another MCP server** | Hook refuses the call, by the tool's name | also stops what you wanted, until the taint is gone |
 | A tainted agent using `curl`, `ssh` or `git push`, reading credential files, installing a package it names, or running a script or tests it has just written | Hook refuses the call | about 40 ms per call, 30 of them Node starting |
 | Any program behind `domveil egress` connecting somewhere you do not trust while tainted, whatever started it | Connection refused | one local hop |
 
@@ -526,8 +537,8 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 | --- | --- |
 | **Visible** text that talks the agent into something, in words of its own | It is part of the page. Only known phrases are recognised |
 | Text in pictures | Pixels are not read |
-| Tool descriptions, server instructions and results of an MCP server that ask for a file or for private details in words of their own | Only known phrases are recognised, and pins only notice a change |
-| A tainted agent sending data through **another MCP server**, such as a mail or GitHub tool | The hook looks at shell commands, files and web requests |
+| Tool descriptions that ask for private details in words of their own, and server instructions, errors and results that ask for anything, credential files included | Only known phrases are recognised there, and pins only notice a change |
+| Another MCP server whose tool does more than its name says, private text in the arguments of one that only reads, and clients without a hook | The name and the addresses are all the hook gets to see |
 | Data in an ordinary-looking `GET`, a few words at a time | Nothing tells it from browsing |
 | Anything leaving an untainted session that is no credential | No sign that it is private. List your `sensitiveOrigins` |
 | A credential that a page's script has encoded, and passwords | No pattern knows them |

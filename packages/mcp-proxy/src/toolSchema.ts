@@ -1,5 +1,5 @@
-import { looksLikeInjection, unicodeScrub, type ToolSchema, type ToolThreat } from '@domveil/core';
-import { sanitizeText } from './sanitize.js';
+import { credentialFileIn, looksLikeInjection, unicodeScrub, type ToolSchema, type ToolThreat } from '@domveil/core';
+import { sanitizeToolText } from './sanitize.js';
 
 export interface ScrubbedTool<T> {
   /** Null when the threat is in a part the server matches on, such as a name or an enum value. */
@@ -25,13 +25,14 @@ export function scrubTool<T extends ToolSchema>(tool: T): ScrubbedTool<T> {
     const { removed } = unicodeScrub(text);
     if (removed.tag + removed.bidi + removed['zero-width'] > 0) reasons.add('hidden-unicode');
     if (looksLikeInjection(text)) reasons.add('injection');
+    if (credentialFileIn(text) !== null) reasons.add('credential-file');
     return text;
   };
 
   const walk = (value: unknown, prose: boolean, names: boolean, depth: number): unknown => {
     if (typeof value === 'string') {
       if (!prose) return requireClean(value);
-      const sanitized = sanitizeText(value);
+      const sanitized = sanitizeToolText(value);
       unicode += sanitized.unicode;
       redacted += sanitized.redacted;
       return sanitized.text;

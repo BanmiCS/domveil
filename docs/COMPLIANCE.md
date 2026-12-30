@@ -2,7 +2,7 @@
 
 **domveil is not certified, accredited or approved by anyone, and installing it does not make you compliant.** The frameworks below bind organisations, not tools. This page says which technical requirement a setting can help with, and what it leaves to you. Have it checked by whoever signs your assessment.
 
-The mapping was made on 2026-12-30 from public texts. The NCA control numbers come from secondary sources, not from the official PDF, so compare them with your own copy.
+The mapping was made on 2026-12-30 from public texts. On 2026-12-31 every NCA number and title in it was compared with the official English PDF of ECC-2:2024 (4 main domains, 28 subdomains, 108 main controls, 92 subcontrols), the SAMA ones with the SAMA Rulebook, and the PDPL articles with the translation that SDAIA publishes. For the NCA, the Arabic version is the binding one.
 
 ```sh
 domveil policy preset sovereign-ksa --print    # look at it first
@@ -28,15 +28,26 @@ domveil policy preset sovereign-ksa            # write ~/.domveil/policy.json; t
 
 | Requirement | What helps | What is left to you |
 | --- | --- | --- |
-| **NCA ECC-2:2024, 2-12** event logs and monitoring | Every verdict in a hash-chained JSONL log; OTLP to a local collector that feeds your SIEM; `report --verify` | Collection, review, and keeping logs for the required time (12 months in 2-12-3-5). **domveil neither rotates nor retains logs** |
-| **NCA ECC-2:2024, 2-7** data and information protection | National IDs, IBANs and credentials are refused on their way out, where they can be read | Classification. What has no fixed shape, such as names, addresses and health data, is not recognised |
-| **NCA ECC-2:2024, 4-2** cloud and hosting | Runs on the machine; no service of ours is involved | Where your model, browser and agent run |
-| **SAMA CSF 1.0, 3.3.14** cyber security event management | The same log, with severities and OWASP codes | Use cases, alerting, response |
-| **SAMA CSF 1.0, 3.3.5** identity and access management | Reading credential files is refused to a tainted agent | Accounts, roles, reviews. domveil has no users |
-| **SAMA CSF 1.0, 3.3.9** cryptography | SHA-256 for the chain and for pins | It has no key: tamper-evident, not signed. No encryption at rest |
+| **NCA ECC-2:2024, 2-12** Cybersecurity Event Logs and Monitoring Management | Supports 2-12-3-1 (event logs) and 2-12-3-3 (SIEM): every verdict in a hash-chained JSONL log; OTLP to a local collector that feeds your SIEM; `report --verify` | Continuous monitoring (2-12-3-4), and keeping logs for at least 12 months (2-12-3-5). **domveil neither rotates nor retains logs** |
+| **NCA ECC-2:2024, 2-7** Data and Information Protection | Supports 2-7-2 (protection based on the classification level): national IDs, IBANs and credentials are refused on their way out, where they can be read | Classification. What has no fixed shape, such as names, addresses and health data, is not recognised |
+| **NCA ECC-2:2024, 4-2** Cloud Computing and Hosting Cybersecurity | Supports it only by not adding to it: domveil runs on the machine, and no cloud service of ours is involved | 4-2-3-1 and 4-2-3-2 for wherever your model, browser and agent run |
+| **SAMA CSF 1.0, 3.3.14** Cyber Security Event Management | The same log, with severities and OWASP codes | Use cases, alerting, response |
+| **SAMA CSF 1.0, 3.3.5** Identity and Access Management | Reading credential files is refused to a tainted agent | Accounts, roles, reviews. domveil has no users |
+| **SAMA CSF 1.0, 3.3.9** Cryptography | SHA-256 for the chain and for pins | It has no key: tamper-evident, not signed. No encryption at rest |
 | **PDPL, Art. 19** technical measures to protect personal data | Taint, egress rules, the patterns above | Everything organisational |
 | **PDPL, Art. 20** breach notification | The log says when something was refused, and by which rule | Noticing what was *not* refused; notifying within the deadline |
 | **PDPL, Art. 29** transfers outside the Kingdom | A tainted session reaches `trustedOrigins` only; `localOnly` for the logs | A clean session may connect anywhere. domveil does not know in which country a server is |
+
+The PDF writes subcontrols with dots in the text (`2.12.3.5`) and with hyphens in its list of updates (`2-12-3-5`). They are the same.
+
+## Data residency and privacy are not in the ECC any more
+
+Many summaries still quote ECC-1:2018 here. According to Appendix (C) of the 2024 version:
+
+- **4-2-3-3**, which required an entity's information to be hosted and stored inside the Kingdom, is **deleted**. Data localization moved to the National Data Management Office (NDMO) at SDAIA.
+- **2-7-3-1 to 2-7-3-3**, on data ownership, classification and privacy, are **deleted** as well, and entities are referred to the NDMO. What is numbered 2-7-3 now is the periodic review.
+
+So `localOnly`, the Saudi ID patterns and the limits on where a tainted session may send data support your work on the **PDPL** and the **NDMO standards**, both with SDAIA. They are no evidence for an ECC control about data residency, because there is none.
 
 ## How the two Saudi patterns work
 
@@ -47,6 +58,7 @@ Both are found in plain text, and behind percent, base64 or hex encoding. Neithe
 
 ## Sources
 
-- NCA ECC-2:2024, by way of [786 Cyber](https://786cyber.com/frameworks/nca-ecc-2), [Skyline](https://alskyline.com/kb/compliance-nca-ecc-guide-2026) and [BD Emerson](https://www.bdemerson.com/article/nca-ecc)
-- [SAMA Cyber Security Framework 1.0](https://rulebook.sama.gov.sa/en/cyber-security-framework-2), May 2017
-- [Personal Data Protection Law](https://sdaia.gov.sa/en/SDAIA/about/Documents/Personal%20Data%20English%20V2-23April2023-%20Reviewed-.pdf), English translation by SDAIA
+- National Cybersecurity Authority: [Essential Cybersecurity Controls, ECC-2:2024](https://cdn.nca.gov.sa/api/files/public/upload/86e09090-44e4-481f-bc28-355673607654_ECC--2024-EN.pdf), English PDF, SHA-256 `146505199e5374d99302fc3d7e1fdc73b6e2f3292fefd535d5dd891294a81db1`. The latest version is on [nca.gov.sa](https://nca.gov.sa/)
+- Saudi Central Bank: [SAMA Cyber Security Framework 1.0](https://rulebook.sama.gov.sa/en/cyber-security-framework-2), May 2017
+- SDAIA: [Personal Data Protection Law](https://sdaia.gov.sa/en/SDAIA/about/Documents/PersonalDataProtectionLaw.pdf) and its [Regulation on Personal Data Transfer Outside the Kingdom](https://sdaia.gov.sa/Documents/RegulationonPersonalDataEN.pdf), English translations
+- NDMO at SDAIA: [Data Management and Personal Data Protection Standards](https://sdaia.gov.sa/en/SDAIA/about/Documents/DataManagementPersonalDataProtectionStandards.pdf)

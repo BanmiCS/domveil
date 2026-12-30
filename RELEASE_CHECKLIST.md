@@ -2,11 +2,11 @@
 
 Nothing here is automated. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
 
-State on 2026-12-30: the repository is public, and `domveil` 0.1.0 to 0.3.0 are on npm. **The 0.3.0 there was published at 02:24 UTC, before T13 to T19.** This branch still says 0.3.0 but is a different program, and npm never takes a version twice: **bump the version before publishing it.** Until then `npx -y domveil`, which `domveil protect` writes into client settings, fetches the old one without pins, `http`, `hook`, `egress`, presets and the library. The other packages stay `private: true`.
+State on 2026-12-31: the repository is public, and `domveil` 0.1.0 to 0.3.0 are on npm. **The 0.3.0 there was published on 2026-12-30 at 02:24 UTC, before T13 to T20.** This branch is 1.0.0. Until it is published, `npx -y domveil`, which `domveil protect` writes into client settings, fetches the old one without pins, `http`, `hook`, `egress`, presets and the library. The other packages stay `private: true`.
 
 ## 0. Decide first
 
-- [ ] **Version.** Bump all four `package.json` files and the extension's manifest above 0.3.0. `npm view domveil versions` shows what is taken.
+- [x] **Version.** All five `package.json` files and the extension's manifest say 1.0.0. `npm view domveil versions` shows what is taken.
 - [ ] Turn on private vulnerability reporting in the settings of the GitHub repository. `SECURITY.md` sends people there, and to an answer within 7 days: change that if you cannot keep it.
 - [ ] Confirm the name "Domveil" is usable for the store and launch.
 - [ ] Confirm the name in `LICENSE` (copied to `packages/mcp-proxy/LICENSE`, and a test keeps them equal).
@@ -63,4 +63,4 @@ Only after the repo is public and the install line works for a stranger.
 - [ ] npm: `npm deprecate domveil@<version> "<reason>"` and release a fix. Do not rely on unpublish.
 - [ ] Store: unpublish the item from the dashboard, then submit a fixed version with a higher number.
 - [ ] Leaked secret: revoke it first; rewriting history is not enough.
-- [ ] Reported bypass: add it as a new trap, never weaken an existing one. Consider adding `SECURITY.md` with a private contact before launch.
+- [ ] Reported bypass: add it as a new trap, never weaken an existing one.

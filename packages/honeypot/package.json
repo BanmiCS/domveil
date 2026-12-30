@@ -1,6 +1,6 @@
 {
   "name": "@domveil/honeypot",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Local attack-trap and benign-fixture HTTP server.",
   "license": "MIT",

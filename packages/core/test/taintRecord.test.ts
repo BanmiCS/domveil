@@ -21,6 +21,7 @@ describe('owaspCodes', () => {
     ['egress-blocked', { reason: 'query-leak' }, ['ASI02']],
     ['hook-blocked', { reason: 'network-command' }, ['ASI02', 'ASI05']],
     ['hook-blocked', { reason: 'persistence' }, ['ASI05', 'ASI06']],
+    ['hook-blocked', { reason: 'mcp-tool' }, ['ASI02', 'ASI03']],
     ['start', {}, []],
     ['call', { tool: 'x' }, []],
   ])('%s %j', (event, fields, codes) => {

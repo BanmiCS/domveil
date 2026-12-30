@@ -44,7 +44,7 @@ Remote MCP servers (Streamable HTTP or HTTP+SSE) go through `http://127.0.0.1:87
 domveil http --upstream https://mcp.example.com/mcp [--listen 127.0.0.1:8787]
 ```
 
-Tools are pinned when they are first seen. One that changes later is withheld until you accept it:
+Tools that name a credential file such as `~/.ssh/id_rsa` are cut or withheld. All others are pinned when they are first seen. One that changes later is withheld until you accept it:
 
 ```sh
 domveil pins list
@@ -53,7 +53,7 @@ domveil pins approve <server> [tool]
 domveil pins reset <server>
 ```
 
-After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials, installing packages they name, running scripts or tests they have just written and changing shell or agent settings, until 15 minutes after the last browser activity:
+After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials, installing packages they name, running scripts or tests they have just written, changing shell or agent settings, and using tools of other MCP servers that send, change or run something, until 15 minutes after the last browser activity:
 
 ```sh
 domveil taint status

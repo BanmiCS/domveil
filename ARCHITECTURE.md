@@ -11,7 +11,7 @@ What talks to what, where the state is kept, and where the open-source part ends
 | `domveil` (stdio proxy) | the MCP client | tool lists, calls and results; with Playwright also every frame and request | tools, calls, requests, uploads |
 | `domveil http` | you | the same for a remote MCP server, without the browser | tools, calls |
 | `domveil cdp` | you | every DevTools command, page and request | commands, requests, uploads |
-| `domveil hook` | Claude Code or Cursor, per tool call | the command or path before it is used, the result after | the call |
+| `domveil hook` | Claude Code or Cursor, per tool call | the command, the path, or the name and arguments of an MCP tool before it is used, the result after | the call |
 | `domveil egress` | you, or CI | host and port of each connection; all of a plain HTTP request | the connection |
 | `protectPage`, `scrubHtml` | your script | one browser context, or a string of HTML | requests, uploads |
 | Extension | Chrome | the page | nothing on the network; it only strips |
@@ -34,7 +34,7 @@ What talks to what, where the state is kept, and where the open-source part ends
           ┌───────────────┼─────────────────────────────────┤
           ▼               ▼                                 ▼
  ┌─ egress rules ─┐ ┌─ hook, before ─────────┐ ┌─ domveil egress ──────────┐
- │ in the browser │ │ shell, files, WebFetch │ │ any program, by host      │
+ │ in the browser │ │ shell, files, web, MCP │ │ any program, by host      │
  └────────┬───────┘ └────────┬───────────────┘ └────────┬──────────────────┘
           └──────────────────┼──────────────────────────┘
                              ▼

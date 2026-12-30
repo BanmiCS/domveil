@@ -29,6 +29,8 @@ const HOOK: Readonly<Record<string, readonly OwaspCode[]>> = {
   'package-install': ['ASI04', 'ASI05'],
   'secret-leak': ['ASI02', 'ASI03'],
   'query-leak': ['ASI02'],
+  // Through the rights that the user gave the other server.
+  'mcp-tool': ['ASI02', 'ASI03'],
 };
 
 /** Empty for events that are no sign of an attack, such as "start" or an ordinary "call". */

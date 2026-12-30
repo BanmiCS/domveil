@@ -17,7 +17,7 @@ import {
 } from '@domveil/core';
 import { auditOnly, type Audit } from './audit.js';
 import { limitOutput } from './limit.js';
-import { sanitizeText } from './sanitize.js';
+import { sanitizeText, sanitizeToolText } from './sanitize.js';
 import { scrubTool, type ScrubbedTool } from './toolSchema.js';
 import type { Pins } from './pins.js';
 import { createSnapshotLabels, targetsOf } from './snapshotLabels.js';
@@ -217,7 +217,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
       const entries = textListed(textOf(result), target);
       if (entries.length === 0) {
         if (refuse(message, tool, 'unknown-tool', MISSING)) return;
-      } else if (webmcpGuard({ name: target }).quarantined || entries.some((entry) => entry.split('\n').some((line) => sanitizeText(line).text !== line))) {
+      } else if (webmcpGuard({ name: target }).quarantined || entries.some((entry) => entry.split('\n').some((line) => sanitizeToolText(line).text !== line))) {
         if (refuse(message, tool, 'quarantined', POISONED)) return;
       } else if (egress) {
         // This upstream does not say which frame registered a tool, so only the taint rule applies.

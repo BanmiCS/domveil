@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mapStrings, redactSecrets, type ToolSchema } from '@domveil/core';
 import type { Audit } from './audit.js';
 import { canonicalJson, withLock } from './auditChain.js';
-import { sanitizeText } from './sanitize.js';
+import { sanitizeToolText } from './sanitize.js';
 
 export const DEFAULT_PINS = join(homedir(), '.domveil', 'tool-pins.json');
 
@@ -51,7 +51,7 @@ export function toolDigest({ name, description, inputSchema }: ToolSchema): stri
 }
 
 function define(tool: ToolSchema): Definition {
-  const clean = (text: string): string => redactSecrets(sanitizeText(text).text);
+  const clean = (text: string): string => redactSecrets(sanitizeToolText(text).text);
   const description = clean(String(tool.description ?? ''));
   const schema = JSON.stringify(mapStrings(tool.inputSchema ?? null, clean));
   return {
