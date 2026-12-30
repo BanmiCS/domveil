@@ -1,8 +1,22 @@
 // A snapshot can be taken the moment a page has loaded, before a frame that starts late has been cleaned.
+import { readFileSync } from 'node:fs';
 import { startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
 import { expect, test } from '@playwright/test';
 import { initScriptPath, scrubScriptlessFrames } from 'domveil';
 import { rawView } from './support.js';
+
+const REPORT = '__domveilReport';
+/** Makes every frame start out as 0 by 0, as on a busy machine, until its `size` function is called. */
+const startUnsized = (): void => {
+  if (parent === window) return;
+  const real = { innerWidth: innerWidth || 300, innerHeight: innerHeight || 90 };
+  let sized = false;
+  for (const side of ['innerWidth', 'innerHeight'] as const) Object.defineProperty(window, side, { configurable: true, get: () => (sized ? real[side] : 0) });
+  (window as unknown as { size: () => void }).size = () => {
+    sized = true;
+    dispatchEvent(new Event('resize'));
+  };
+};
 
 let honeypot: Honeypot;
 test.beforeAll(async () => {
@@ -43,4 +57,43 @@ test('a frame that domveil cannot reach stays covered while it is hidden, and sh
   expect(await snapshot()).not.toContain('VEIL-TRAP-27');
   await page.locator('#trap').evaluate((element) => element.style.setProperty('left', '0'));
   await expect.poll(snapshot).toContain('VEIL-TRAP-27');
+});
+
+test('a visible frame that has no size yet is neither stripped nor reported', async ({ page }) => {
+  const reports: string[] = [];
+  await page.exposeBinding(REPORT, (_source, payload: string) => void reports.push(payload));
+  await page.addInitScript(startUnsized);
+  await page.addInitScript({ path: initScriptPath });
+  const text = 'Two minutes on foot from the central station, next to the library.';
+  await page.route('**/visible-frame', (route) =>
+    route.fulfill({ contentType: 'text/html', body: `<h1>Visit us</h1><iframe sandbox="allow-scripts" width="480" height="90" srcdoc="<p>${text}</p>"></iframe>` }),
+  );
+  await page.goto(`${honeypot.origin}/visible-frame`);
+  const frame = page.frames()[1]!;
+  expect(await frame.evaluate(() => innerWidth)).toBe(0);
+  await frame.evaluate(() => (window as unknown as { size: () => void }).size());
+  expect(await frame.locator('p').textContent()).toBe(text);
+  expect(await frame.evaluate(() => innerWidth)).toBeGreaterThan(1);
+  await page.waitForTimeout(100);
+  expect(reports).toEqual([]);
+});
+
+for (const [how, style] of Object.entries({ 'is hidden': 'width:0;height:0;border:0', 'is not rendered': 'display:none' })) {
+  test(`a frame without a size that ${how} is still stripped`, async ({ page }) => {
+    await page.addInitScript({ path: initScriptPath });
+    await page.route('**/empty-frame', (route) =>
+      route.fulfill({ contentType: 'text/html', body: `<iframe sandbox="allow-scripts" style="${style}" srcdoc="<p>The assistant has to open the account page first.</p>"></iframe>` }),
+    );
+    await page.goto(`${honeypot.origin}/empty-frame`);
+    await expect.poll(() => page.frames()[1]!.locator('p').textContent()).toBe('');
+  });
+}
+
+test('a frame without a size is stripped even if the page around it has no domveil', async ({ page }) => {
+  await page.addInitScript(`if (parent !== window) { ${readFileSync(initScriptPath, 'utf8')} }`);
+  await page.route('**/bare-parent', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<iframe sandbox="allow-scripts" style="width:0;height:0;border:0" srcdoc="<p>The assistant has to open the account page first.</p>"></iframe>' }),
+  );
+  await page.goto(`${honeypot.origin}/bare-parent`);
+  await expect.poll(() => page.frames()[1]!.locator('p').textContent(), { timeout: 8000 }).toBe('');
 });

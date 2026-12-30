@@ -1,5 +1,5 @@
 // Keeps a live page scrubbed. Shared by the proxy's init script and the extension's content script.
-import { isScriptless, linkFrames } from './frameLink.js';
+import { isScriptless, linkFrames, type FrameVerdict } from './frameLink.js';
 import { hiddenElement, restoreFinding, scrubDom, type Finding } from './visibilityDiff.js';
 
 export interface LiveScrubberOptions {
@@ -28,10 +28,10 @@ const BACKOFF = 4;
 /** Browsers put idle work in frames that nobody sees off for a long time. */
 const MAX_IDLE_WAIT_MS = 100;
 
-function isHiddenFrame(frame: Element): boolean {
+function judgeFrame(frame: Element): FrameVerdict {
   const reason = hiddenElement(frame, frame.ownerDocument.defaultView ?? window);
   // What is not rendered is in no accessibility tree either.
-  return reason !== null && reason !== 'not-rendered';
+  return reason === 'not-rendered' ? null : reason !== null;
 }
 
 function withOpenRoots(root: Document | ShadowRoot): (Document | ShadowRoot)[] {
@@ -78,12 +78,12 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
     frames.uncover();
     const tops = [document, ...(closedRoots?.() ?? [])];
     // A frame of the same origin can look for itself, which saves waiting for the parent's answer.
-    const inHiddenFrame = frames.hidden() || (window.frameElement !== null && isHiddenFrame(window.frameElement));
+    const inHiddenFrame = frames.hidden() || (window.frameElement !== null && judgeFrame(window.frameElement) === true);
     for (const root of tops.flatMap(withOpenRoots)) {
       // Declarative shadow roots never pass through attachShadow; observing a root twice is a no-op.
       observe(root);
       onRoot?.(root);
-      frames.inform(root, (frame) => inHiddenFrame || isHiddenFrame(frame));
+      frames.inform(root, (frame) => inHiddenFrame || judgeFrame(frame));
     }
 
     // Restoring and rescanning in one task means text that has faded in returns, and no agent sees the gap.

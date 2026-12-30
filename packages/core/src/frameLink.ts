@@ -2,6 +2,11 @@
 // parked off screen looks perfectly normal from the inside.
 
 const HELLO = 'domveil:frame';
+/** After this long, the parent has no domveil that could answer. */
+const ANSWER_WAIT_MS = 3000;
+
+/** What the page around a frame makes of it: null if the frame is not rendered, so that only the frame itself can tell. */
+export type FrameVerdict = boolean | null;
 
 /**
  * True where the page may not run scripts, as in `<iframe sandbox>`. Such a document runs what is injected into its own
@@ -15,7 +20,7 @@ export interface FrameLink {
   /** Tells the frame around this document that it was scrubbed with what `hidden` said. */
   confirm(): void;
   /** Reports the state of each child frame below `root` to the frame. */
-  inform(root: ParentNode, isHidden: (frame: Element) => boolean): void;
+  inform(root: ParentNode, judge: (frame: Element) => FrameVerdict): void;
   /** Keeps hidden frames that have not confirmed yet away from accessibility tools. Nobody sees a difference. */
   cover(): void;
   uncover(): void;
@@ -23,7 +28,7 @@ export interface FrameLink {
 
 interface Child {
   readonly port: MessagePort;
-  told?: boolean;
+  told?: FrameVerdict;
   confirmed?: boolean;
 }
 
@@ -32,7 +37,8 @@ interface Child {
  * off the event before the page sees it. So a hostile parent can neither read the channel nor claim to be visible.
  */
 export function linkFrames(onChange: () => void): FrameLink {
-  let hiddenByParent = false;
+  /** Undefined until the parent has answered. */
+  let verdict: FrameVerdict | undefined;
   let answer: (() => void) | undefined;
   const children = new WeakMap<object, Child>();
   const pending = new Set<HTMLElement>();
@@ -57,31 +63,49 @@ export function linkFrames(onChange: () => void): FrameLink {
   if (window.parent !== window) {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }: MessageEvent<unknown>) => {
-      hiddenByParent = data === true;
-      answer = () => port1.postMessage(hiddenByParent);
+      const before = verdict;
+      verdict = typeof data === 'boolean' ? data : null;
+      // Only a frame that is or was hidden can be covered, waiting for this.
+      if (verdict || before) answer = () => port1.postMessage(verdict === true);
       onChange();
     };
+    const started = performance.now();
+    const giveUp = (): void => {
+      if (verdict !== undefined) return;
+      if (performance.now() - started < ANSWER_WAIT_MS) return wait();
+      verdict = null;
+      onChange();
+    };
+    // Timers never fire in a scriptless document.
+    const wait = (): void => void (isScriptless() ? requestIdleCallback(giveUp, { timeout: ANSWER_WAIT_MS }) : setTimeout(giveUp, ANSWER_WAIT_MS));
+    wait();
     window.parent.postMessage(HELLO, '*', [port2]);
     // The next document in this frame may take a while to report, and this one does not speak for it.
     window.addEventListener('pagehide', () => port1.postMessage(false));
   }
 
   return {
-    hidden: () => window.parent !== window && (hiddenByParent || window.innerWidth <= 1 || window.innerHeight <= 1),
+    hidden() {
+      if (window.parent === window) return false;
+      // On a busy machine every frame starts out as 0 by 0, before it is given its real size. That says nothing yet, and
+      // the parent covers the frame meanwhile if it is hidden.
+      if (window.innerWidth === 0 && window.innerHeight === 0 && verdict !== null) return verdict === true;
+      return verdict === true || window.innerWidth <= 1 || window.innerHeight <= 1;
+    },
     confirm() {
       // Every frame starts out with an empty document, which is about to be replaced.
       if (location.href === 'about:blank') return;
       answer?.();
       answer = undefined;
     },
-    inform(root, isHidden) {
+    inform(root, judge) {
       for (const frame of root.querySelectorAll<HTMLIFrameElement>('iframe, frame, object')) {
         const child = frame.contentWindow ? children.get(frame.contentWindow) : undefined;
-        const hidden = isHidden(frame);
-        if (hidden && !child?.confirmed) pending.add(frame);
-        if (!child || hidden === (child.told ?? false)) continue;
-        child.told = hidden;
-        child.port.postMessage(hidden);
+        const verdict = judge(frame);
+        if (verdict && !child?.confirmed) pending.add(frame);
+        if (!child || verdict === child.told) continue;
+        child.told = verdict;
+        child.port.postMessage(verdict);
       }
     },
     cover() {

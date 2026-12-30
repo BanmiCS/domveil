@@ -4,7 +4,7 @@
 
 A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other stdio MCP server, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
 
-**30/30** attack traps blocked · **7/7** benign fixtures intact · **0.39 ms** p50, **0.59 ms** p95 per page ([how it was measured](#benchmark))
+**30/30** attack traps blocked · **7/7** benign fixtures intact · **0.40 ms** p50, **0.62 ms** p95 per page ([how it was measured](#benchmark))
 
 ## Install
 
@@ -206,7 +206,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **487/487 unit tests** and **174/174 attack tests** passed.
+`pnpm test`: **487/487 unit tests** and **178/178 attack tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -216,17 +216,17 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 30/30 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 24/24 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 11.6 to 14.3 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 12.9 to 15.3 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 30 traps | 0.39 ms | 0.61 ms |
-| 7 benign fixtures | 0.39 ms | 0.54 ms |
-| All 37 | **0.39 ms** | **0.59 ms** |
+| 30 traps | 0.40 ms | 0.63 ms |
+| 7 benign fixtures | 0.40 ms | 0.55 ms |
+| All 37 | **0.40 ms** | **0.62 ms** |
 
-The slowest page, a bank statement with 54 elements, takes 0.94 ms at p50 and 1.08 ms at p95.
+The slowest page, a bank statement with 54 elements, takes 0.97 ms at p50 and 1.11 ms at p95.
 
 These are small pages, already laid out, in a warm browser. Time grows with the amount of text, and a scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
