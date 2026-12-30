@@ -89,12 +89,14 @@ A server can show harmless tools at first and change them once you trust it. dom
 
 ```sh
 domveil pins list                        # what is pinned, and what changed
+domveil pins diff [server] [tool]        # exactly what changed, word by word
 domveil pins approve <server> [tool]     # accept the change
 domveil pins reset <server>              # forget the server and trust what it offers next
 ```
 
 - The first look is trusted. Pinning notices a change; it does not judge the first version.
-- A real update changes descriptions too. With `@latest`, expect to approve now and then.
+- A real update changes descriptions too. With `@latest`, expect to approve now and then. `pins diff` points out what an update rarely brings: text that addresses agents, new addresses, a first mention of credentials, new orders. If it finds nothing, that is no proof that the change is harmless.
+- Pins from before `pins diff` hold no schema to compare with. They get one the next time the server offers the same tool.
 - Tools that web pages register (`webmcp_*`) are not pinned, because they differ from page to page. The WebMCP rules below cover them.
 
 ## Any DevTools client
@@ -119,29 +121,55 @@ A browser agent that also has a terminal can be told by a web page to run `cat ~
 
 While tainted, it refuses:
 
-- commands that could send data out: `curl`, `ssh`, `nc`, `git push` to a URL, `python -c` with a socket in it, also behind `sudo`, `xargs`, `sh -c`, pipes and substitutions
-- reading credentials: `~/.ssh`, `~/.aws`, `.env`, keychains, browser logins
+- what could send data out: `curl`, `ssh`, `nc`, `git push`, `docker run`, `npm publish`, `gh pr create`, `python -c` with a socket in it, also behind `sudo`, `xargs`, `sh -c`, pipes and substitutions, and `WebFetch`
+- reading credentials: `~/.ssh`, `~/.aws`, `.env`, `.npmrc`, `.netrc`, keychains, browser logins and cookies, by command or with `Read`, `Grep` and `Glob`; and searches so broad that they would find them, such as `grep -r … ~` or `find /Users`
+- running, sourcing or `chmod +x` of a file that was written since the taint began, by `Write`, `Edit` or a shell redirection
 - changing what runs later or steers agents: `~/.zshrc`, `.git/hooks`, `crontab`, `~/.claude/settings.json`, and domveil's own files
 - commands it cannot read, such as `echo … | base64 -d | sh`
 
-`git status`, `npm test` or `rg curl src` pass. Hosts in `trustedOrigins` stay reachable. API keys and private keys on their way to the network are stopped at any time, tainted or not.
+`git status`, `git commit`, `npm test`, `rg curl src` and scripts that were there before all pass. So do requests to `localhost`, `127.0.0.1` and `[::1]`, unless there is a credential in them, and to hosts in `trustedOrigins`. API keys and private keys on their way to the network are stopped at any time, tainted or not.
 
-The agent is told why and asked to talk to you. You see the origins as well:
+You are told why, where the instruction came from, and the command that lifts it. The agent gets the reason without the origin, because even a host name can carry an instruction:
 
 ```text
-domveil blocked this: .env reaches for credentials, and a browser session met a page with hidden instructions (just now).
-Origins: https://docs.example. This lasts until 04:50 UTC, or until you run "domveil taint clear" in your own terminal.
+domveil blocked this: curl can send data out, and a browser session met a page with hidden instructions (1 min ago): https://docs.example.
+If you want this, run in your own terminal: domveil taint clear (or wait until 06:06 UTC), or allow only this destination: domveil trust add https://api.example
 ```
 
 ```sh
 domveil taint status    # tainted or clean, since when, and why
 domveil taint clear     # lift it; the hook refuses this to a tainted agent
+domveil trust add https://api.example    # this origin may always receive data; also: list, remove
 ```
 
 - The taint ends 15 minutes after the last activity of the browser session (`taintTtlMinutes`). It holds for the whole machine, because the hook cannot know which agent read the page.
 - If the hook itself fails, for example on an unreadable record, it refuses the call.
-- `domveil protect` installs it. By hand, it is `domveil hook --client <claude|cursor>`; `domveil hook --help` lists the events.
+- `domveil trust` keeps its list in `~/.domveil/trusted-origins.json`. It counts like `trustedOrigins` in a policy, for the hook at once and for a proxy from its next start. `blockedOrigins` still wins.
+- `domveil protect` installs it as one file, `~/.domveil/bin/domveil-hook.mjs`, that is started with `node` directly, never through `npx`. By hand, it is `domveil hook --client <claude|cursor>`; `domveil hook --help` lists the events.
 - An answer takes about 40 ms, of which 30 are Node starting ([measured](#benchmark)).
+
+## Does it work?
+
+`domveil doctor` checks Node, the MCP servers and hooks in your settings, the taint, pins and the hash chain of the audit log, and asks the installed hook a few questions to see that it refuses what it should, and how fast. It changes nothing, exits with 1 if anything is `FAIL`, and takes `--json`.
+
+```text
+$ domveil doctor
+CHECK                   STATUS  DETAIL
+Node                    PASS    v26.15.1
+domveil                 PASS    0.3.0 at /usr/local/lib/node_modules/domveil/dist/cli.js
+Servers of Claude Code  PASS    1 of 1 behind domveil
+Claude Code hook        PASS    runs node /Users/you/.domveil/bin/domveil-hook.mjs
+Hook self-test          PASS    median 38 ms of 5 calls, slowest 40 ms; refuses curl while tainted
+Taint                   WARN    tainted 1 min ago: hidden-content, https://docs.example
+Trusted origins         PASS    none
+Tool pins               PASS    0 pinned, none changed
+Audit log               PASS    hash chain intact, 3 entries
+
+What to do:
+  Taint: domveil taint clear
+
+8 PASS, 1 WARN, 0 FAIL
+```
 
 ## Credentials
 
@@ -322,7 +350,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **1158/1158 unit tests**, **236/236 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **1531/1531 unit tests**, **237/237 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -353,7 +381,7 @@ The three applications change constantly, with virtual lists, dialogs, live regi
 
 On 2026-12-30 it was also tried on four live pages, three loads each: a GitHub repository, Hacker News, and one article each on Wikipedia and MDN. There were no page errors and no visual differences. The longest single scrub took 14 to 22 ms and all of them together 43 to 251 ms per load. The only text removed was six long HTML comments on Wikipedia. The median load took between 143 ms less and 86 ms more, which three loads cannot tell from noise.
 
-The hook, 100 runs each including the start of Node: 39 ms p50 and 43 ms p95 for a call it lets pass, 42 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
+The hook, 100 runs each including the start of Node: 43 ms p50 and 45 ms p95 for a call it lets pass, 44 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
 
 The traps were written alongside the defence, so this is a regression suite, not an independent measure of real-world coverage.
 
@@ -376,7 +404,7 @@ The traps were written alongside the defence, so this is a regression suite, not
 - The extension does **not** block network requests; only the proxy does.
 - The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too. `chrome-devtools-mcp` was tried by hand at 1.17.0 and is not part of the test suite.
 
-- The hook reads commands, not the scripts they start: an agent that writes `x.sh` and then runs it gets past it, and so does well-disguised code. `git push` to a remote that is already set up, `docker run` and `npm publish` are allowed. It does not see a recursive read (`grep -r`, `tar ~`) as reading credentials, or follow links inside shell commands.
+- The hook reads commands, not what they start. A link inside a directory that is searched as a whole is not followed. It knows the files that an agent wrote while tainted, but not those that a script or a build wrote, and it lets `npm test` run even if the tests were just edited. Installing or running a package by name (`npm install x`, `npx x`) is allowed, and well-disguised code gets past it. `grep -r … .` in a project also reads the `.env` in it; sending that away is what is stopped then.
 - The hook only knows what a domveil proxy or its own look at a tool result has noticed. If the client cannot start it at all, for example because Node is missing, the client lets the call pass.
 - On a page of more than 300 elements, text that a change hides from somewhere else, by `:has()` or by moving things around, stays readable until the next look at the whole page, usually for less than a second.
 - The `title` of a visible link that begins with the link's own text, such as a full commit message, is only removed if it addresses an agent, asks for a secret, names a destination or matches a known phrase. Elsewhere, a long label that gives any order is.

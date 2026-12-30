@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_PINS } from './pins.js';
+import { readTrust, trustPath } from './trust.js';
 import { TAINT_VARIABLE, taintPath, type TaintFileOptions } from './taintFile.js';
 import { compileOrigins, DEFAULT_POLICY, parseOtlpEndpoint, parsePolicy, parseWebhook, tightenPolicy, type Policy, type TaintWallOptions } from '@domveil/core';
 
@@ -65,7 +66,9 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
        domveil protect [--apply | --undo latest]       wrap them and install the hook below; shows what it would do first
        domveil hook --client <claude|cursor>           PreToolUse/PostToolUse hook; see domveil hook --help
        domveil taint status | clear                    whether a browser session has tainted your coding agents
-       domveil pins list | approve | reset             review tools that changed; see domveil pins --help
+       domveil trust list | add | remove               origins that may always receive data; see domveil trust --help
+       domveil doctor [--json]                         check that all of it works, and how fast
+       domveil pins list | diff | approve | reset      review tools that changed; see domveil pins --help
        domveil init [--force]                          write a starter ${POLICY_FILE}
        domveil report [--log <path>] [--json]          summarize the audit log
        domveil report --verify [--log <path>]          check its hash chain; exits 1 if it was changed
@@ -308,7 +311,7 @@ export function resolveSettings(
     // The same goes for the headers of the collector.
     ...(collector === undefined ? file : { ...rest, otlpEndpoint: otlpFlag(collector) }),
     sensitiveOrigins: originFlag('--domveil-sensitive-origins') ?? file.sensitiveOrigins,
-    trustedOrigins: originFlag('--domveil-trusted-origins') ?? file.trustedOrigins,
+    trustedOrigins: [...new Set([...(originFlag('--domveil-trusted-origins') ?? file.trustedOrigins), ...readTrust(trustPath(env, cwd))])],
     ...(webhook === undefined ? {} : { webhook }),
   };
   // Nobody asked for this file by name: it may have come with a cloned repository.

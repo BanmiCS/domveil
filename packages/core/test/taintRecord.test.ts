@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addressesAgent, isLive, mergeTaint, OWASP_AGENTIC, owaspCodes, parsePolicy, parseTaintRecord, taintOf, tightenPolicy, DEFAULT_POLICY, type TaintRecord } from '@domveil/core';
+import { addressesAgent, addWritten, isAmong, isLive, mergeTaint, OWASP_AGENTIC, owaspCodes, parsePolicy, parseTaintRecord, taintOf, tightenPolicy, DEFAULT_POLICY, type TaintRecord } from '@domveil/core';
 
 const NOW = Date.parse('2026-12-30T10:00:00.000Z');
 const TTL = 15 * 60_000;
@@ -94,6 +94,36 @@ describe('mergeTaint', () => {
   it('reads back what it wrote, and nothing else', () => {
     expect(parseTaintRecord(JSON.parse(JSON.stringify(first)))).toEqual(first);
     for (const bad of [null, 7, [], {}, { ...first, expiresAt: 'soon' }, { ...first, origins: 'x' }, { ...first, reasons: [1] }]) expect(parseTaintRecord(bad)).toBeNull();
+  });
+});
+
+describe('written paths', () => {
+  it('are kept while the taint lasts, and limited', () => {
+    const base: TaintRecord = { sessionId: 's', taintedAt: at(NOW), expiresAt: at(NOW + TTL), origins: [], reasons: ['hidden-content'], owaspCodes: [] };
+    const noted = addWritten(addWritten(base, ['/a']), ['/a', '/b']);
+    expect(noted.writtenPaths).toEqual(['/a', '/b']);
+    expect(parseTaintRecord(JSON.parse(JSON.stringify(noted)))).toEqual(noted);
+    expect(parseTaintRecord({ ...noted, writtenPaths: 'x' })).toBeNull();
+    const again = { reason: 'hidden-content', codes: [] } as const;
+    expect(mergeTaint(noted, again, { sessionId: 't', now: NOW + 1, ttlMs: TTL }).writtenPaths).toEqual(['/a', '/b']);
+    // A new taint starts over.
+    expect(mergeTaint(noted, again, { sessionId: 't', now: NOW + TTL + 1, ttlMs: TTL }).writtenPaths ?? []).toEqual([]);
+    // Too many to list counts as all.
+    expect(isAmong(addWritten(base, Array.from({ length: 5001 }, (_, index) => `/f${index}`)).writtenPaths!, '/never/written')).toBe(true);
+  });
+
+  it.each<[string[], string, boolean]>([
+    [['/x/a.sh'], '/x/a.sh', true],
+    [['/x/a.sh'], '/X/A.sh', true],
+    [['/x/a.sh'], '/x/a.sh.bak', false],
+    [['/x'], '/x/deep/a.sh', true],
+    [['/x'], '/xy/a.sh', false],
+    [['/x/*'], '/x/a.sh', true],
+    [['/x/*'], '/x/deep/a.sh', false],
+    [['/'], '/anything', true],
+    [[], '/x', false],
+  ])('%j holds %s: %s', (paths, path, expected) => {
+    expect(isAmong(paths, path)).toBe(expected);
   });
 });
 

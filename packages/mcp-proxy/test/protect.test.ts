@@ -286,6 +286,16 @@ describe('domveil protect', () => {
     expect(planProtection({ action: 'show', client: 'claude', isClientNamed: true, backups: '' }, { home, cwd }).files.at(-1)?.steps[0]).toEqual({ what: 'PreToolUse hook', skipped: 'already installed' });
   });
 
+  it('replaces a hook that goes through npx, and keeps its options', () => {
+    const path = put('.claude/settings.json', '{\n  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "npx -y domveil hook --client claude --domveil-policy /p.json"}]}]}\n}\n');
+    protect('--client', 'claude', '--apply');
+    const { hooks } = parsed('.claude/settings.json') as { hooks: Record<string, { matcher: string; hooks: { command: string }[] }[]> };
+    expect(hooks['PreToolUse']).toHaveLength(1);
+    expect(hooks['PreToolUse']![0]).toMatchObject({ matcher: 'Bash', hooks: [{ command: `node ${join(home, '.domveil/bin/domveil-hook.mjs')} --client claude --domveil-policy /p.json` }] });
+    expect(readFileSync(path, 'utf8')).toContain('{\n  "hooks": {"PreToolUse": [{"matcher": "Bash"');
+    expect(protect('--client', 'claude')).toContain('PreToolUse hook: already installed');
+  });
+
   it('checks its options', () => {
     expect(() => parseProtectArgs(['--client', 'emacs'], home)).toThrow('--client must be');
     expect(() => parseProtectArgs(['--undo', 'latest', '--apply'], home)).toThrow('--undo');

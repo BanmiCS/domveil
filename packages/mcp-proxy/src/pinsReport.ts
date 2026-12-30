@@ -1,3 +1,4 @@
+import { diffPins, formatDiff } from './pinsDiff.js';
 import { approvePins, changedParts, readPins, resetPins, type PinsCommand, type PinStore } from './pins.js';
 import { formatTable, printable } from './table.js';
 
@@ -20,7 +21,7 @@ export function formatPins(store: PinStore): string {
     lines.push('', `${printable(server)}  ${printable(tool)}  changed: ${changedParts(pin, pin.pending).join(', ')}`);
     lines.push(`  was  ${printable(pin.description || '(no description)', MAX_TEXT)}`, `  now  ${printable(pin.pending.description || '(no description)', MAX_TEXT)}`);
   }
-  if (all.some(({ pin }) => pin.pending)) lines.push('', 'Changed tools stay blocked until you run: domveil pins approve <server> [tool]');
+  if (all.some(({ pin }) => pin.pending)) lines.push('', 'See exactly what changed: domveil pins diff', 'Changed tools stay blocked until you run: domveil pins approve <server> [tool]');
   return lines.join('\n');
 }
 
@@ -29,6 +30,9 @@ export function runPins(command: PinsCommand): void {
     const store = readPins(command.path);
     const servers = Object.fromEntries([...store].map(([server, tools]) => [server, Object.fromEntries(tools)]));
     console.log(command.json ? JSON.stringify({ path: command.path, servers }, null, 2) : formatPins(store));
+  } else if (command.action === 'diff') {
+    const changes = diffPins(readPins(command.path), command.server, command.tool);
+    console.log(command.json ? JSON.stringify({ path: command.path, changes }, null, 2) : formatDiff(changes));
   } else if (command.action === 'approve') {
     const { server, tools } = approvePins(command.path, command.server, command.tool);
     console.log(`approved ${tools.map((tool) => printable(tool, MAX_NAME)).join(', ')} of ${server}. Have the client list its tools again, for example by restarting it.`);

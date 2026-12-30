@@ -14,6 +14,7 @@ Any other stdio MCP server goes after `--`, with less depth: domveil then only s
 domveil --domveil-sensitive-origins=https://bank.example -- npx -y chrome-devtools-mcp@latest
 domveil scan      # list unprotected MCP servers in your client settings; changes nothing
 domveil protect   # show how to wrap them all and install the hook; --apply does it, --undo latest reverts it
+domveil doctor    # check that all of it works, and how fast the hook answers
 domveil init      # write a starter domveil.policy.json
 domveil report    # summarize the audit log
 domveil report --verify    # check its hash chain; exits with 1 if a line was changed or removed
@@ -35,15 +36,17 @@ Tools are pinned when they are first seen. One that changes later is withheld un
 
 ```sh
 domveil pins list
+domveil pins diff [server] [tool]
 domveil pins approve <server> [tool]
 domveil pins reset <server>
 ```
 
-After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials and changing shell or agent settings, until 15 minutes after the last browser activity:
+After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials, running scripts they have just written and changing shell or agent settings, until 15 minutes after the last browser activity:
 
 ```sh
 domveil taint status
 domveil taint clear
+domveil trust add https://api.example    # this origin may always receive data
 ```
 
 A `domveil.policy.json` in the working directory is found by itself, but can then only tighten protection, since it may have come with a cloned repository. Name it with `--domveil-policy` to apply all of it.

@@ -11,6 +11,8 @@ export interface TaintRecord {
   readonly origins: readonly string[];
   readonly reasons: readonly TaintReason[];
   readonly owaspCodes: readonly OwaspCode[];
+  /** Files that an agent wrote since then, or directories if there are too many. What is in them may come from the page. */
+  readonly writtenPaths?: readonly string[];
 }
 
 export type TaintReason =
@@ -31,6 +33,9 @@ export interface Taint {
 }
 
 const MAX_ORIGINS = 50;
+/** Forgetting some would let them run. With more than this, everything counts as written. */
+const MAX_WRITTEN = 5000;
+const EVERYTHING = '/';
 
 const REASONS: Readonly<Record<string, TaintReason>> = {
   'origin-tainted': 'sensitive-origin',
@@ -76,7 +81,25 @@ export function mergeTaint(before: TaintRecord | null, { reason, origin, codes }
     origins: union(live?.origins ?? [], origin === undefined ? [] : [origin]).slice(-MAX_ORIGINS),
     reasons: union(live?.reasons ?? [], [reason]),
     owaspCodes: union(live?.owaspCodes ?? [], codes).sort(),
+    ...(live?.writtenPaths ? { writtenPaths: live.writtenPaths } : {}),
   };
+}
+
+export function addWritten(record: TaintRecord, paths: readonly string[]): TaintRecord {
+  const all = union(record.writtenPaths ?? [], paths);
+  return { ...record, writtenPaths: all.length > MAX_WRITTEN || all.includes(EVERYTHING) ? [EVERYTHING] : all };
+}
+
+/** Whether a path is one of these, or in one of these directories. "/x/*" stands for what is right in "/x". */
+export function isAmong(paths: Iterable<string>, path: string): boolean {
+  // The usual file systems of macOS ignore case.
+  const wanted = path.toLowerCase();
+  for (const each of paths) {
+    const known = each.toLowerCase();
+    if (known === EVERYTHING || wanted === known || wanted.startsWith(`${known}/`)) return true;
+    if (known.endsWith('/*') && wanted.startsWith(known.slice(0, -1)) && !wanted.slice(known.length - 1).includes('/')) return true;
+  }
+  return false;
 }
 
 const isList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -84,7 +107,7 @@ const isList = (value: unknown): value is string[] => Array.isArray(value) && va
 /** Null for anything that is no record. */
 export function parseTaintRecord(value: unknown): TaintRecord | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { sessionId, taintedAt, expiresAt, origins, reasons, owaspCodes: codes } = value as Record<string, unknown>;
+  const { sessionId, taintedAt, expiresAt, origins, reasons, owaspCodes: codes, writtenPaths } = value as Record<string, unknown>;
   const isTime = (time: unknown): boolean => typeof time === 'string' && !Number.isNaN(Date.parse(time));
-  return typeof sessionId === 'string' && isTime(taintedAt) && isTime(expiresAt) && isList(origins) && isList(reasons) && isList(codes) ? (value as TaintRecord) : null;
+  return typeof sessionId === 'string' && isTime(taintedAt) && isTime(expiresAt) && isList(origins) && isList(reasons) && isList(codes) && (writtenPaths === undefined || isList(writtenPaths)) ? (value as TaintRecord) : null;
 }

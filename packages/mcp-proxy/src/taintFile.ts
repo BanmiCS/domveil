@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { isLive, mergeTaint, parseTaintRecord, taintOf, type TaintRecord } from '@domveil/core';
+import { addWritten, isLive, mergeTaint, parseTaintRecord, taintOf, type TaintRecord } from '@domveil/core';
 import type { AuditFields } from './audit.js';
 import { withLock } from './auditChain.js';
 import { readFlags } from './flags.js';
@@ -76,12 +76,24 @@ export function createTaintRecorder({ path, ttlMs }: TaintFileOptions, sessionId
   };
 }
 
+/** Notes files that a tainted agent is about to write. Throws if that fails, since they could then be run. */
+export function noteWritten(path: string, files: readonly string[]): void {
+  if (files.length === 0) return;
+  withLock(path, () => {
+    const state = readTaint(path);
+    if (state.status !== 'tainted') return;
+    const next = addWritten(state.record, files);
+    if (JSON.stringify(next.writtenPaths) !== JSON.stringify(state.record.writtenPaths)) write(path, next);
+  });
+}
+
 // --- domveil taint ---
 
 export const TAINT_USAGE = `Usage: domveil taint status [--json]             show whether a browser session has tainted this machine's agents
        domveil taint clear                       lift that before it runs out
 
-While tainted, "domveil hook" keeps coding agents from sending data out, reading credentials and changing settings.
+While tainted, "domveil hook" keeps coding agents from sending data out, reading credentials, changing settings and
+running scripts they wrote since then.
 
   --domveil-taint-file <path>           taint record (default: $${TAINT_VARIABLE} or ~/.domveil/taint-state.json)`;
 
@@ -108,12 +120,13 @@ export function formatTaint(path: string, state: TaintState, now = Date.now()): 
   else if (state.status === 'unreadable') lines.push('TAINTED       the record cannot be read, which counts as tainted. "domveil taint clear" removes it');
   else if (state.status === 'expired') lines.push(`Clean         the last taint ran out at ${state.record.expiresAt}`);
   else {
-    const { taintedAt, expiresAt, origins, reasons, owaspCodes } = state.record;
+    const { taintedAt, expiresAt, origins, reasons, owaspCodes, writtenPaths = [] } = state.record;
     lines.push(
       `TAINTED       ${ago(taintedAt, now)}, for another ${Math.max(1, Math.round((Date.parse(expiresAt) - now) / 60_000))} min unless the session goes on`,
       `Reasons       ${reasons.map((reason) => printable(reason, 48)).join(', ')}`,
       `Origins       ${origins.map((origin) => printable(origin, 80)).join(', ') || 'unknown'}`,
       `OWASP         ${owaspCodes.map((code) => printable(code, 16)).join(', ') || '-'}`,
+      ...(writtenPaths.length > 0 ? [`Not to run    ${writtenPaths.slice(0, 5).map((file) => printable(file, 80)).join(', ')}${writtenPaths.length > 5 ? ` and ${writtenPaths.length - 5} more` : ''}`] : []),
     );
   }
   return lines.join('\n');

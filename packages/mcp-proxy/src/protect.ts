@@ -16,7 +16,8 @@ export const PROTECT_USAGE = `Usage: domveil protect [--client <claude|cursor|al
        domveil protect --undo <latest|backup-id>
 
 Puts "npx -y domveil --" in front of the stdio MCP servers in your own settings of Claude Desktop, Claude Code, Cursor
-and Windsurf, and installs "domveil hook" in Claude Code and Cursor. Without --apply it only shows what would change.
+and Windsurf, and installs "domveil hook" in Claude Code and Cursor. The hook does not go through npx: it is a single file
+that is copied to ~/.domveil/bin and started with node, so it also works if this is run by npx. Without --apply it only shows what would change.
 Everything else in those files stays byte for byte as it is.
 
   --client <claude|cursor|all>          whose settings (default: all)
@@ -74,12 +75,20 @@ export interface Plan {
   readonly hookProgram?: string;
 }
 
+export interface InstalledHook {
+  readonly event: string;
+  readonly command: string;
+  readonly matcher?: string;
+  /** Where the command is in the file. */
+  readonly path: JsonPath;
+}
+
 export interface Surroundings {
   readonly home?: string;
   readonly cwd?: string;
 }
 
-const hookProgramIn = (home: string): string => join(home, '.domveil', 'bin', 'domveil-hook.mjs');
+export const hookProgramIn = (home: string): string => join(home, '.domveil', 'bin', 'domveil-hook.mjs');
 
 function targets({ client, isClientNamed, config }: Extract<ProtectCommand, { action: 'show' | 'apply' }>, home: string, cwd: string): Target[] {
   if (config !== undefined) {
@@ -195,11 +204,27 @@ const quote = (word: string): string => (/^[\w@%+=:,./-]+$/.test(word) ? word : 
 const isOwnHook = (command: unknown): boolean => typeof command === 'string' && /(?:^|[\s/'"])domveil(?:@\S*)?['"]?\s+hook\b|domveil-hook\.m?js|\/cli\.js['"]?\s+hook\s+--client\b/.test(command);
 
 /** With an anchor these are regular expressions to Claude Code, and match the whole name. */
-const CLAUDE_MATCHERS = {
+export const CLAUDE_MATCHERS = {
   PreToolUse: '^(?:Bash|PowerShell|Monitor|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|WebFetch|WebSearch|mcp__.*)$',
   PostToolUse: '^(?:WebFetch|WebSearch|mcp__.*)$',
 };
 const HOOK_TIMEOUT_S = 30;
+/** Takes most of a second for each tool call, and prefers a "domveil" that the repository at hand brings along. */
+export const RUNS_THROUGH_NPX = /^\s*(?:\S*\/)?(?:npx|bunx|pnpx|pnpm\s+dlx|npm\s+exec|yarn\s+dlx)\s/;
+
+/** The hooks of domveil in the settings of a client. */
+export function installedHooks(settings: unknown): readonly InstalledHook[] {
+  const hooks = isObject(settings) && isObject(settings['hooks']) ? settings['hooks'] : {};
+  return Object.entries(hooks).flatMap(([event, items]) =>
+    (Array.isArray(items) ? items : []).flatMap((item: unknown, index): InstalledHook[] => {
+      if (!isObject(item)) return [];
+      const at = ['hooks', event, index];
+      const matcher = typeof item['matcher'] === 'string' ? { matcher: item['matcher'] } : {};
+      const inner = Array.isArray(item['hooks']) ? item['hooks'].map((hook: unknown, place: number) => ({ command: isObject(hook) ? hook['command'] : undefined, path: [...at, 'hooks', place, 'command'] })) : [];
+      return [{ command: item['command'], path: [...at, 'command'] }, ...inner].flatMap(({ command, path }) => (typeof command === 'string' && isOwnHook(command) ? [{ event, command, path, ...matcher }] : []));
+    }),
+  );
+}
 
 function installHooks(value: Json, holds: 'claude-hooks' | 'cursor-hooks', program: string, path: string): Edited {
   const command = `node ${quote(program)} --client ${holds === 'claude-hooks' ? 'claude' : 'cursor'}`;
@@ -217,8 +242,16 @@ function installHooks(value: Json, holds: 'claude-hooks' | 'cursor-hooks', progr
     const what = `${event} hook`;
     const present = hooks?.[event];
     if (present !== undefined && !Array.isArray(present)) throw new Error(`"hooks.${event}" in ${path} is not a list; nothing was changed`);
-    const commands = (present ?? []).flatMap((item: unknown) => (isObject(item) ? [item['command'], ...(Array.isArray(item['hooks']) ? item['hooks'].map((hook: unknown) => (isObject(hook) ? hook['command'] : undefined)) : [])] : []));
-    if (commands.some(isOwnHook)) return { what, skipped: 'already installed' };
+    const own = installedHooks(value).filter((hook) => hook.event === event);
+    // Somebody who named a version wants that one.
+    const slow = own.filter((hook) => RUNS_THROUGH_NPX.test(hook.command) && !/\bdomveil@/.test(hook.command));
+    if (slow.length > 0) {
+      // Whatever options it was given stay.
+      const replaced = slow.map((hook) => ({ ...hook, direct: `node ${quote(program)}${/\shook\b(.*)$/s.exec(hook.command)?.[1] ?? ''}` }));
+      edits.push(...replaced.map(({ path: at, direct }) => ({ set: at, value: direct })));
+      return { what, from: replaced.map((hook) => hook.command).join('; '), to: replaced.map(({ direct }) => direct).join('; ') };
+    }
+    if (own.length > 0) return { what, skipped: 'already installed' };
     edits.push(present === undefined ? { set: ['hooks', event], value: [entry] } : { append: ['hooks', event], value: entry });
     return { what, to: command };
   });

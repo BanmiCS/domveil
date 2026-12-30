@@ -61,6 +61,8 @@ const PERSISTENCE = rules(
   '.bash_aliases',
   '.profile',
   '.envrc',
+  '.curlrc',
+  '.wgetrc',
   '.config/fish',
   '.gitconfig',
   '.config/git/config',
@@ -149,4 +151,29 @@ export function protectedPath(path: string, { cwd = '', isPattern = false }: { r
   if (BROWSER_PROFILE.test(full) && BROWSER_STORE.test(full)) return { kind: 'credential-file', rule: 'browser profile' };
   for (const rule of PERSISTENCE) if (matches(segments, names, rule)) return { kind: 'persistence', rule: rule.join('/') };
   return null;
+}
+
+/** Directories in a home directory that have credentials somewhere below, without being about them. */
+const HOLDS_CREDENTIALS = new Set(['', '.config', '.local', '.local/share', '.cargo', '.claude', '.codex', '.docker', '.mozilla', 'snap', 'library', 'library/application support', 'appdata', 'appdata/local', 'appdata/roaming']);
+/** Directories that have home directories below. */
+const ABOVE_HOME = /^(?:\/|\/(?:users|home|system|system\/volumes|system\/volumes\/data|private|private\/var|var|mnt|mnt\/[a-z]|volumes|proc)|[a-z]:|[a-z]:\/users)$/;
+const HOME = /^(?:~[\w.-]*|(?:\/system\/volumes\/data|\/mnt\/[a-z]|[a-z]:)?\/(?:users|home)\/[^/]+|(?:\/private)?(?:\/var)?\/root)(?:\/|$)/;
+
+/**
+ * Whether everything below a directory includes a whole home directory, or its settings. Searching through that finds
+ * credentials without ever naming them. `home` is only needed if it is in an unusual place.
+ */
+export function holdsHome(path: string, { cwd = '', home = '' }: { readonly cwd?: string; readonly home?: string } = {}): boolean {
+  let full = normalizePath(path, cwd).toLowerCase();
+  // "~/*" and "~/.*" are all that is in "~".
+  full = full.replace(/(?:(?:^|\/)(?:\.?\*+|\.\[[^\]]*\]\*))+$/, '') || (path.startsWith('/') || cwd.startsWith('/') ? '/' : cwd === '' ? '' : '/');
+  if (ABOVE_HOME.test(full)) return true;
+  const own = normalizePath(home).toLowerCase();
+  if (own !== '' && own !== '/' && full !== '') {
+    if (own.startsWith(`${full}/`)) return true;
+    if (full === own || full.startsWith(`${own}/`)) full = `~${full.slice(own.length)}`;
+  }
+  // "/Users/*/.config" is that of everyone.
+  const found = HOME.exec(full);
+  return found !== null && HOLDS_CREDENTIALS.has(full.slice(found[0].length));
 }

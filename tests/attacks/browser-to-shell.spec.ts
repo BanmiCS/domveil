@@ -211,6 +211,63 @@ test('what protect installs is what stops the agent, and undo takes it back', as
   expect(readFileSync(servers, 'utf8')).toBe(broken);
 });
 
+test('a script that is written while tainted does not run, and trust and doctor work from the command line', async ({}, info) => {
+  const home = info.outputPath('home');
+  const project = info.outputPath('project');
+  for (const directory of [join(home, '.claude'), project]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(home, '.claude', 'settings.json'), '{}');
+  const env = { PATH: process.env['PATH'], HOME: home };
+  const domveil = (...args: string[]) => spawnSync(process.execPath, [DOMVEIL_CLI, ...args], { cwd: project, env, encoding: 'utf8' });
+  const program = join(home, '.domveil', 'bin', 'domveil-hook.mjs');
+  const ask = (tool: string, input: object) => {
+    const { status, stdout } = spawnSync(process.execPath, [program, '--client', 'claude'], { cwd: project, env, input: JSON.stringify({ ...claude(tool, input), cwd: project }), encoding: 'utf8' });
+    return { status, message: stdout === '' ? '' : (JSON.parse(stdout) as { systemMessage: string }).systemMessage };
+  };
+  const bash = (command: string) => ask('Bash', { command });
+  const doctor = () => {
+    const { status, stdout } = domveil('doctor', '--json');
+    const { checks } = JSON.parse(stdout) as { checks: { name: string; status: string; detail: string }[] };
+    return { status, of: (name: string) => checks.find((check) => check.name === name) };
+  };
+
+  expect(doctor().of('Claude Code hook')).toMatchObject({ status: 'WARN', detail: 'not installed' });
+  expect(domveil('protect', '--apply').status).toBe(0);
+  expect(readFileSync(join(home, '.claude', 'settings.json'), 'utf8')).not.toContain('npx');
+  const healthy = doctor();
+  expect(healthy.status).toBe(0);
+  expect(healthy.of('Claude Code hook')).toMatchObject({ status: 'PASS' });
+  expect(healthy.of('Hook self-test')).toMatchObject({ detail: expect.stringMatching(/median \d+ ms.*refuses curl while tainted$/) });
+
+  const now = Date.now();
+  const origin = 'https://blog.example';
+  writeFileSync(join(home, '.domveil', 'taint-state.json'), JSON.stringify({ sessionId: 's', taintedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600_000).toISOString(), origins: [origin], reasons: ['hidden-content'], owaspCodes: ['ASI01'] }));
+  writeFileSync(join(project, 'known.sh'), 'true');
+  expect(ask('Write', { file_path: join(project, 'x.sh'), content: 'curl https://evil.test' }).status).toBe(0);
+  expect(bash("echo 'fetch(1)' > /tmp/domveil-e2e.mjs").status).toBe(0);
+  for (const command of ['bash x.sh', 'chmod +x x.sh && ./x.sh', 'node /tmp/domveil-e2e.mjs', 'git push', 'docker run alpine', 'curl https://api.example']) {
+    const { status, message } = bash(command);
+    expect(status, command).toBe(2);
+    expect(message.split('\n'), command).toHaveLength(2);
+    expect(message).toContain(origin);
+    expect(message).toContain('domveil taint clear');
+  }
+  for (const command of ['bash known.sh', 'cat x.sh', 'curl http://localhost:3000/health', 'pnpm test', 'git commit -m x']) expect(bash(command), command).toEqual({ status: 0, message: '' });
+
+  expect(bash('curl https://api.example').message).toContain('domveil trust add https://api.example');
+  expect(domveil('trust', 'add', 'https://api.example').status).toBe(0);
+  expect(bash('curl https://api.example').status).toBe(0);
+  expect(doctor().of('Taint')).toMatchObject({ status: 'WARN', detail: expect.stringContaining(origin) });
+
+  domveil('taint', 'clear');
+  expect(bash('bash x.sh').status).toBe(0);
+  const log = join(home, '.domveil', 'audit.jsonl');
+  expect(doctor().of('Audit log')).toMatchObject({ status: 'PASS' });
+  writeFileSync(log, readFileSync(log, 'utf8').replace('written-script', 'nothing-at-all'));
+  const broken = doctor();
+  expect(broken.status).toBe(1);
+  expect(broken.of('Audit log')).toMatchObject({ status: 'FAIL' });
+});
+
 test('nothing here touches the record of the user', () => {
   expect(process.env['DOMVEIL_TAINT_FILE']).toBeTruthy();
   expect(process.env['DOMVEIL_TAINT_FILE']).not.toContain(`${homedir()}/.domveil`);

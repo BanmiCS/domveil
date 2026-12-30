@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { redactSecrets, type ToolSchema } from '@domveil/core';
+import { mapStrings, redactSecrets, type ToolSchema } from '@domveil/core';
 import type { Audit } from './audit.js';
 import { canonicalJson, withLock } from './auditChain.js';
 import { sanitizeText } from './sanitize.js';
@@ -19,6 +19,8 @@ export interface Definition {
   readonly parts: Readonly<Record<Part, string>>;
   /** For whoever has to decide about a change. Scrubbed, and cut if it is long. */
   readonly description: string;
+  /** The same for the schema, as JSON. Missing in older pins, and if it is very long. */
+  readonly schema?: string;
   readonly seenAt: string;
 }
 
@@ -40,6 +42,7 @@ export interface Pins {
 
 const VERSION = 1;
 const MAX_DESCRIPTION = 2000;
+const MAX_SCHEMA = 20_000;
 
 const sha256 = (value: unknown): string => createHash('sha256').update(canonicalJson(value)).digest('hex');
 
@@ -48,11 +51,14 @@ export function toolDigest({ name, description, inputSchema }: ToolSchema): stri
 }
 
 function define(tool: ToolSchema): Definition {
-  const description = redactSecrets(sanitizeText(String(tool.description ?? '')).text);
+  const clean = (text: string): string => redactSecrets(sanitizeText(text).text);
+  const description = clean(String(tool.description ?? ''));
+  const schema = JSON.stringify(mapStrings(tool.inputSchema ?? null, clean));
   return {
     digest: toolDigest(tool),
     parts: { description: sha256({ is: tool.description }), inputSchema: sha256({ is: tool.inputSchema }) },
     description: description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION)}…` : description,
+    ...(schema.length > MAX_SCHEMA ? {} : { schema }),
     seenAt: new Date().toISOString(),
   };
 }
@@ -69,6 +75,7 @@ const isDefinition = (value: unknown): value is Definition =>
   /^[0-9a-f]{64}$/.test(String(value['digest'])) &&
   isObject(value['parts']) &&
   typeof value['description'] === 'string' &&
+  (value['schema'] === undefined || typeof value['schema'] === 'string') &&
   typeof value['seenAt'] === 'string' &&
   (value['pending'] === undefined || isDefinition(value['pending']));
 
@@ -120,14 +127,20 @@ function compare(known: ServerPins, offered: readonly (readonly [string, Definit
   const pins = new Map(known);
   const added: string[] = [];
   const changed = new Map<string, Definition>();
+  let isCompleted = false;
   for (const [name, now] of offered) {
     const pin = pins.get(name);
     if (!pin) {
       pins.set(name, now);
       added.push(name);
     } else if (pin.digest !== now.digest) changed.set(name, now);
+    else if (pin.schema === undefined && now.schema !== undefined) {
+      // The same tool as ever, but the next change can be shown.
+      pins.set(name, { ...pin, schema: now.schema });
+      isCompleted = true;
+    }
   }
-  let dirty = added.length > 0;
+  let dirty = added.length > 0 || isCompleted;
   for (const name of new Set(offered.map(([offeredName]) => offeredName))) {
     const { pending, ...pin } = pins.get(name)!;
     // A name that is offered twice counts as changed if either is.
@@ -202,6 +215,7 @@ export function createPins({ path, server, audit, verdict, onChange }: PinOption
 // --- domveil pins ---
 
 export const PINS_USAGE = `Usage: domveil pins list [--json]                  show pinned tools, and what changed
+       domveil pins diff [server] [tool] [--json]   show what exactly changed, and what about it needs a close look
        domveil pins approve <server> [tool]         accept the changes of a server, or of one of its tools
        domveil pins reset <server>                  forget a server, and trust what it offers next
 
@@ -211,6 +225,7 @@ A server is named as in the list, or without the part after "#" when that is cle
 
 export type PinsCommand =
   | { readonly action: 'list'; readonly path: string; readonly json: boolean }
+  | { readonly action: 'diff'; readonly path: string; readonly server?: string; readonly tool?: string; readonly json: boolean }
   | { readonly action: 'approve'; readonly path: string; readonly server: string; readonly tool?: string }
   | { readonly action: 'reset'; readonly path: string; readonly server: string };
 
@@ -231,14 +246,15 @@ export function parsePinsArgs(args: readonly string[]): PinsCommand {
   path = resolve(path);
   const [action, server, tool, ...rest] = words;
   if (action === 'list' && server === undefined) return { action, path, json };
+  if (action === 'diff' && rest.length === 0) return { action, path, ...(server === undefined ? {} : { server }), ...(tool === undefined ? {} : { tool }), json };
   if (!json && rest.length === 0 && server !== undefined) {
     if (action === 'approve') return { action, path, server, ...(tool === undefined ? {} : { tool }) };
     if (action === 'reset' && tool === undefined) return { action, path, server };
   }
-  throw new Error('expected list, approve <server> [tool] or reset <server>; see domveil pins --help');
+  throw new Error('expected list, diff [server] [tool], approve <server> [tool] or reset <server>; see domveil pins --help');
 }
 
-function findServer(store: PinStore, wanted: string): string {
+export function findServer(store: PinStore, wanted: string): string {
   if (store.has(wanted)) return wanted;
   const matches = [...store.keys()].filter((id) => id.replace(/#[0-9a-f]{8}$/, '') === wanted);
   if (matches.length === 1) return matches[0]!;

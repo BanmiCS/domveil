@@ -25,6 +25,7 @@ const HOOK: Readonly<Record<string, readonly OwaspCode[]>> = {
   'unreadable-command': ['ASI05'],
   'credential-file': ['ASI02', 'ASI03'],
   persistence: ['ASI05', 'ASI06'],
+  'written-script': ['ASI05'],
   'secret-leak': ['ASI02', 'ASI03'],
   'query-leak': ['ASI02'],
 };

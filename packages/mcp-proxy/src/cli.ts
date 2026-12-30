@@ -11,6 +11,7 @@ import { startCdpProxy } from './cdpProxy.js';
 import { HTTP_USAGE, parseHttpOptions, type HttpOptions } from './httpOptions.js';
 import { startHttpProxy } from './httpProxy.js';
 import { createFilter } from './filter.js';
+import { DOCTOR_USAGE, parseDoctorArgs, runDoctor } from './doctor.js';
 import { HOOK_USAGE, runHook } from './hook.js';
 import { initScriptPath } from './index.js';
 import { frameScriptPath } from './scriptlessFrames.js';
@@ -26,6 +27,7 @@ import { commandId, urlId } from './serverId.js';
 import { openSession, type Session } from './session.js';
 import { printable } from './table.js';
 import { parseTaintArgs, runTaint, TAINT_USAGE } from './taintFile.js';
+import { parseTrustArgs, runTrust, TRUST_USAGE } from './trust.js';
 import { createUrlGuard, type UrlGuard } from './urlGuard.js';
 import { VERSION } from './version.js';
 
@@ -196,12 +198,14 @@ function init(args: readonly string[]): void {
 
 const HELP: ReadonlyMap<string, string> = new Map([
   ['cdp', CDP_USAGE],
+  ['doctor', DOCTOR_USAGE],
   ['hook', HOOK_USAGE],
   ['http', HTTP_USAGE],
   ['pins', PINS_USAGE],
   ['protect', PROTECT_USAGE],
   ['scan', SCAN_USAGE],
   ['taint', TAINT_USAGE],
+  ['trust', TRUST_USAGE],
 ]);
 
 async function main(args: readonly string[]): Promise<void> {
@@ -222,9 +226,11 @@ async function main(args: readonly string[]): Promise<void> {
   else if (own[0] === 'cdp') await runCdp(parseCdpOptions(args.slice(1)));
   else if (own[0] === 'http') await runHttp(parseHttpOptions(args.slice(1)));
   else if (own[0] === 'pins') runPins(parsePinsArgs(own.slice(1)));
+  else if (own[0] === 'doctor') process.exitCode = (await runDoctor(parseDoctorArgs(own.slice(1)))) ? 0 : 1;
   else if (own[0] === 'scan') runScan(parseScanArgs(own.slice(1)));
   else if (own[0] === 'protect') runProtect(parseProtectArgs(own.slice(1)));
   else if (own[0] === 'taint') runTaint(parseTaintArgs(own.slice(1)));
+  else if (own[0] === 'trust') runTrust(parseTrustArgs(own.slice(1)));
   else if (own[0] === 'bench-public') process.exitCode = await runPublicBench(own.slice(1));
   else run(parseOptions(args, process.env));
 }

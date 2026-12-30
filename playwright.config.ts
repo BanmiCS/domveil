@@ -4,6 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Inherited by the workers and everything they start, so that no test touches the user's own record.
 process.env['DOMVEIL_TAINT_FILE'] ??= join(tmpdir(), `domveil-test-${process.pid}`, 'taint-state.json');
+process.env['DOMVEIL_TRUST_FILE'] ??= join(tmpdir(), `domveil-test-${process.pid}`, 'trusted-origins.json');
 
 export default defineConfig({
   testDir: './tests/attacks',
