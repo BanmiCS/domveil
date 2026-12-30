@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { SEVERITIES, type WebhookPolicy } from '@domveil/core';
+import { redactSecrets, SEVERITIES, type WebhookPolicy } from '@domveil/core';
 import type { AuditEntry } from './audit.js';
 
 export interface DeliveryStats {
@@ -30,11 +30,11 @@ const TOKENS: readonly RegExp[] = [
   /[\w-]*canary[\w-]*/gi,
 ];
 const REDACTED = '[redacted]';
-/** Written by domveil itself. The session id looks like a token but is needed to group events. */
-const OWN_FIELDS = new Set(['ts', 'session', 'event', 'severity']);
+/** Written by domveil itself. The session id and the hashes look like tokens, but group and link the entries. */
+const OWN_FIELDS = new Set(['ts', 'session', 'event', 'severity', 'seq', 'prevHash', 'hash']);
 
 function redact(text: string): string {
-  const cut = text.replace(URLS, (_match, scheme: string, authority: string, rest: string) => {
+  const cut = redactSecrets(text).replace(URLS, (_match, scheme: string, authority: string, rest: string) => {
     const host = authority.slice(authority.lastIndexOf('@') + 1);
     return `${scheme}://${host}${rest === '' || rest === '/' ? rest : `/${REDACTED}`}`;
   });

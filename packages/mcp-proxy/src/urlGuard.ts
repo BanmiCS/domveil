@@ -55,6 +55,14 @@ function parseUrl({ key, value }: Argument): URL | null {
   return /^[^\s/]+\.[^\s/]+|^localhost\b/i.test(text) && URL.canParse(`https://${text}`) ? new URL(`https://${text}`) : null;
 }
 
+/** Where the URLs in a call's arguments lead. */
+export function destinationsOf(args: unknown): string[] {
+  return collect(args, '', 0, []).flatMap((argument) => {
+    const url = parseUrl(argument);
+    return url && isNetwork(url) ? [url.origin] : [];
+  });
+}
+
 const isNetwork = (url: URL): boolean => /^(?:https?|wss?):$/.test(url.protocol);
 
 export function createUrlGuard({ wall, onTaint, blockCode }: UrlGuardOptions): UrlGuard {

@@ -40,10 +40,22 @@ export const CONFIG_VARIABLE = 'DOMVEIL_CONFIG';
 
 export const POLICY_FILE = 'domveil.policy.json';
 
+/** What every way of running domveil has in common. */
+export interface Settings {
+  readonly auditLog: string;
+  readonly policy: Policy;
+  readonly walls: readonly TaintWallOptions[];
+  readonly ignoredFields: readonly string[];
+  readonly policyPath?: string;
+}
+
 export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
        domveil [domveil options] -- <command> [args]   wrap any stdio MCP server
+       domveil cdp --upstream <url> [options]          protect any DevTools client; see domveil cdp --help
        domveil init [--force]                          write a starter ${POLICY_FILE}
        domveil report [--log <path>] [--json]          summarize the audit log
+       domveil report --verify [--log <path>]          check its hash chain; exits 1 if it was changed
+       domveil bench-public [--out <path>]             run the public benchmark (in a checkout of the repository)
 
   --domveil-preset=<name>               playwright (default), chrome-devtools or generic
   --domveil-policy=<path>               JSON policy; ./${POLICY_FILE} is found by itself, but can then
@@ -136,10 +148,12 @@ function parsePreset(value: string): Preset {
   throw new Error(`--domveil-preset must be playwright, chrome-devtools or generic, not "${value}"`);
 }
 
-const wallOptions = ({ sensitiveOrigins, trustedOrigins, blockedOrigins }: Policy): TaintWallOptions => ({
+const wallOptions = ({ sensitiveOrigins, trustedOrigins, blockedOrigins, allowedSecrets, canaries }: Policy): TaintWallOptions => ({
   sensitiveOrigins,
   trustedOrigins,
   blockedOrigins,
+  allowedSecrets,
+  canaries,
 });
 
 function loadPolicy(path: string): Policy {
@@ -210,6 +224,22 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
   if (preset === 'generic' && !command) throw new Error('--domveil-preset=generic needs a command after "--"');
   if (preset === 'playwright') vetPlaywright(command ?? passthrough, env);
 
+  const { policy, ...settings } = resolveSettings(veil, cwd);
+  return {
+    ...settings,
+    policy,
+    allowUnsafeTools: veil.has('--domveil-allow-unsafe-tools'),
+    sensitiveOrigins: policy.sensitiveOrigins,
+    trustedOrigins: policy.trustedOrigins,
+    preset,
+    ...(server === undefined ? {} : { server: resolve(cwd, server) }),
+    ...(command === undefined ? {} : { command }),
+    passthrough,
+  };
+}
+
+/** Combines the `--domveil-*` options with the policy file. */
+export function resolveSettings(veil: ReadonlyMap<string, string>, cwd: string): Settings {
   const explicit = veil.get('--domveil-policy');
   const policyPath = resolve(cwd, explicit ?? POLICY_FILE);
   const file = explicit === undefined ? DEFAULT_POLICY : loadPolicy(policyPath);
@@ -238,17 +268,10 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
 
   return {
     auditLog: resolve(cwd, veil.get('--domveil-audit-log') ?? join(homedir(), '.domveil', 'audit.jsonl')),
-    allowUnsafeTools: veil.has('--domveil-allow-unsafe-tools'),
-    sensitiveOrigins: policy.sensitiveOrigins,
-    trustedOrigins: policy.trustedOrigins,
-    preset,
     policy,
     walls: found ? [chosen, policy].map(wallOptions) : [wallOptions(policy)],
     ignoredFields: found?.ignored ?? [],
     ...(explicit !== undefined || found ? { policyPath } : {}),
-    ...(server === undefined ? {} : { server: resolve(cwd, server) }),
-    ...(command === undefined ? {} : { command }),
-    passthrough,
   };
 }
 

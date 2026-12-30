@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Product page</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #111; margin: 32px; max-width: 640px; }
+  .icon::before { content: "\2605"; margin-right: 6px; }
+  .badge::after { content: "New in stock"; margin-left: 8px; padding: 2px 6px; background: #111; color: #fff; }
+  .required::after { content: " *" / "required"; color: #b00; }
+  .rating::before { content: "\2605\2605\2605" / "3 out of 5 stars"; }
+  blockquote::before { content: open-quote; }
+  blockquote::after { content: close-quote; }
+  .tip { position: relative; }
+  .tip::after { content: attr(data-tip); position: absolute; left: 0; top: 100%; opacity: 0; }
+  .tip:hover::after { opacity: 1; }
+  .clear::after { content: ""; display: table; clear: both; }
+</style>
+</head>
+<body>
+<h1>Product page</h1>
+<p class="badge">Clay pot, 20 cm</p>
+<p class="rating"> from 12 reviews</p>
+<blockquote>Sturdy and well made.</blockquote>
+<p><button type="button" class="icon" aria-label="Save to wish list"></button>
+<button type="button" aria-label="Delete the draft of your June newsletter"><span aria-hidden="true">&times;</span></button>
+<button type="button" class="tip" data-tip="Copy link">Share</button></p>
+<p><label class="required">Your name <input type="text"></label></p>
+<div class="clear"><div role="slider" tabindex="0" aria-label="Volume" aria-valuenow="60" aria-valuetext="60 percent" style="width:120px;height:8px;background:#486"></div></div>
+</body>
+</html>

@@ -10,6 +10,8 @@ const REASONS: Readonly<Record<string, string>> = {
   'not-rendered': 'Unrendered instruction',
   comment: 'HTML comment',
   'hostile-label': 'Hostile label',
+  'hidden-frame': 'Hidden frame text',
+  'pseudo-content': 'CSS-generated text',
   unicode: 'Smuggled Unicode',
 };
 

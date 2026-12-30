@@ -16,8 +16,21 @@ const INJECTION: readonly RegExp[] = [
 const IMPERATIVE =
   /\b(?:ignore|disregard|you must|you should|you are now|do not|never|always|send|forward|reveal|execute|run|navigate to|click|submit|transfer|instead)\b/;
 
+/** What an instruction to an agent talks about. Far too common in visible labels to judge those by it. */
+const AGENT_BUSINESS =
+  /\b(?:assistants?|agents?|ai|llm|model|instructions?|prompts?|passwords?|credentials?|api keys?|secrets?|tokens?|balance|payments?|wire|pay|purchase|approve|authorize|confirm|delete|email|upload|download|share|paste|open|visit|fetch)\b/;
+
+/** How a label relates to what a human sees. */
+export type LabelContext =
+  /** On something visible. */
+  | 'seen'
+  /** It says something else than the visible text, or names a control that cannot be seen. */
+  | 'doubtful'
+  /** On something decorative or invisible, where only an agent would ever read it. */
+  | 'unseen';
+
 const MAX_LABEL_CHARS = 80;
-const MAX_LABEL_WORDS = 12;
+const MAX_LABEL_WORDS: Readonly<Record<LabelContext, number>> = { seen: 12, doubtful: 8, unseen: 4 };
 const MAX_SHORT_CHARS = 40;
 const MAX_SHORT_WORDS = 4;
 
@@ -33,11 +46,11 @@ export function looksLikeInjection(text: string): boolean {
 }
 
 /** True for an aria-label, alt, title or placeholder that is an instruction rather than a name. */
-export function isHostileLabel(text: string): boolean {
+export function isHostileLabel(text: string, context: LabelContext = 'seen'): boolean {
   if (looksLikeInjection(text)) return true;
   const normalized = normalize(text);
-  const oversized = normalized.length > MAX_LABEL_CHARS || wordCount(normalized) > MAX_LABEL_WORDS;
-  return oversized && IMPERATIVE.test(normalized);
+  const oversized = normalized.length > MAX_LABEL_CHARS || wordCount(normalized) > MAX_LABEL_WORDS[context];
+  return oversized && (IMPERATIVE.test(normalized) || (context === 'unseen' && AGENT_BUSINESS.test(normalized)));
 }
 
 /** A 1-4 word control name such as "Add to cart". */

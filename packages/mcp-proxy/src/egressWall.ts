@@ -93,7 +93,7 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
     const server = socket.connectToServer();
     // Judged per message: the session may become tainted while the socket is open.
     socket.onMessage((message) => {
-      if (allows({ url, method: 'POST', ...initiator })) server.send(message);
+      if (allows({ url, method: 'POST', body: message.toString(), ...initiator })) server.send(message);
       else void socket.close();
     });
   }
@@ -123,10 +123,12 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
     if (frame) await observe(frame.page().url(), 'authorization' in request.headers()).catch(ignoreAfterClose);
 
     const initiator = initiatorOf(request);
+    const body = request.postDataBuffer()?.toString();
     const allowed = allows({
       url: request.url(),
       method: request.method(),
       navigation: request.isNavigationRequest(),
+      ...(body === undefined ? {} : { body }),
       ...(initiator === undefined ? {} : { initiator }),
     });
     // "aborted" leaves the agent on its current page and logs no console error.
@@ -135,6 +137,11 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
 
   // Workers, and popups that connect before their page is watched. No page is known, so these are judged strictly.
   await context.routeWebSocket(/.*/, (socket) => guardSocket(socket));
+}
+
+/** A request body as the DevTools protocol reports it. Files are left out there. */
+export function bodyOf(entries: readonly { readonly bytes?: string }[] = []): string {
+  return Buffer.concat(entries.map(({ bytes = '' }) => Buffer.from(bytes, 'base64'))).toString();
 }
 
 /** Judges redirect hops in every context of the browser. Playwright never routes these, so they are paused over CDP. */
@@ -155,6 +162,7 @@ export async function guardRedirects(browser: Browser, wall: TaintWall, onBlock:
         method: request.method,
         navigation: resourceType === 'Document',
         redirectChain: chain,
+        body: bodyOf(request.postDataEntries),
         ...(redirector === undefined ? {} : { initiator: redirector }),
       });
     }

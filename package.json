@@ -16,6 +16,7 @@
     "test:attacks": "pnpm build && playwright test",
     "demo": "pnpm build && node scripts/record-demo.ts",
     "bench": "pnpm build && node scripts/bench.ts",
+    "bench:public": "pnpm build && node scripts/bench-public.ts",
     "icons": "node scripts/make-icons.ts"
   },
   "devDependencies": {

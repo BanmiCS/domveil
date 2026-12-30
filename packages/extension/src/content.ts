@@ -55,7 +55,6 @@ function setEnabled(next: boolean): void {
   enabled = next;
   if (next) {
     scrubber.start();
-    scrubber.requestScrub();
   } else {
     scrubber.stop();
     overlay.remove();

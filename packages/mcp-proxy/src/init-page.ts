@@ -2,17 +2,18 @@
 import { combineWalls, createTaintWall } from '@domveil/core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { auditOnly, openAuditLog } from './audit.js';
-import { receiveReports } from './domReport.js';
+import { receiveReports, type StrippedCounts } from './domReport.js';
 import { guardContext, guardRedirects, type BlockedEgress } from './egressWall.js';
 import { CONFIG_VARIABLE, type InitPageConfig } from './options.js';
 import { sanitizeText } from './sanitize.js';
+import { scrubScriptlessFrames } from './scriptlessFrames.js';
 import { guardPageTools } from './webmcpWall.js';
 
 const raw = process.env[CONFIG_VARIABLE];
 if (!raw) throw new Error(`${CONFIG_VARIABLE} is not set; start the server through domveil`);
 const config = JSON.parse(raw) as InitPageConfig;
 
-const audit = openAuditLog(config.auditLog, config.session);
+const audit = openAuditLog(config.auditLog, config.session, config.walls.flatMap(({ canaries = [] }) => canaries));
 const enforce = config.mode === 'enforce';
 const verdict = enforce ? audit : auditOnly(audit);
 
@@ -26,10 +27,12 @@ const wall: typeof memory = {
     return tainted;
   },
 };
-const onBlock = ({ reason, destination, method }: BlockedEgress): boolean => {
-  verdict('egress-blocked', { reason, destination, method });
+const onBlock = ({ reason, destination, method, secrets }: BlockedEgress): boolean => {
+  verdict('egress-blocked', { reason, destination, method, secrets });
   return !enforce;
 };
+
+const onStripped = (counts: StrippedCounts): void => audit('dom-stripped', { counts });
 
 const guarded = new WeakMap<Browser | BrowserContext, Promise<void>>();
 
@@ -61,6 +64,7 @@ export default async function initPage({ page }: { page: Page }): Promise<void> 
     });
     await guardContext(target, wall, onBlock);
     // Audit mode runs without the init script, so there is nothing to report.
-    if (enforce) await receiveReports(target, (counts) => audit('dom-stripped', { counts }));
+    if (enforce) await receiveReports(target, onStripped);
   });
+  if (enforce) await scrubScriptlessFrames(page, onStripped);
 }

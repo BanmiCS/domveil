@@ -1,3 +1,4 @@
+import { MIN_CANARY_CHARS, SECRET_KINDS, type SecretKind } from './dlp.js';
 import { compileOrigins } from './origins.js';
 
 export type Severity = 'info' | 'warn' | 'block';
@@ -18,6 +19,12 @@ export interface Policy {
   readonly blockedOrigins: readonly string[];
   readonly blockedTools: readonly string[];
   readonly allowedUnsafeTools: readonly string[];
+  /** Credentials that may leave although nobody vouched for the destination. */
+  readonly allowedSecrets: readonly SecretKind[];
+  /** Strings planted on sensitive pages that must never leave. */
+  readonly canaries: readonly string[];
+  /** DevTools methods `domveil cdp` refuses, such as "Runtime.evaluate" or "Debugger.*". */
+  readonly blockedCdpMethods: readonly string[];
   /** UTF-8 bytes of text one tool result may hold. */
   readonly maxToolOutputBytes: number;
   readonly webhook?: WebhookPolicy;
@@ -30,6 +37,9 @@ export const DEFAULT_POLICY: Policy = {
   blockedOrigins: [],
   blockedTools: [],
   allowedUnsafeTools: [],
+  allowedSecrets: [],
+  canaries: [],
+  blockedCdpMethods: [],
   maxToolOutputBytes: 262_144,
 };
 
@@ -86,6 +96,28 @@ function oneOf<T extends string>(value: unknown, key: string, choices: readonly 
   return choices.find((choice) => choice === value) ?? fail(key, choices.map((choice) => `"${choice}"`).join(' or '));
 }
 
+function secretKinds(value: unknown): readonly SecretKind[] {
+  return strings(value, 'allowedSecrets').map((kind) => {
+    const known = SECRET_KINDS.find((candidate) => candidate === kind);
+    if (known === undefined) throw new Error(`policy: unknown kind "${kind}" in allowedSecrets; expected ${SECRET_KINDS.join(', ')}`);
+    return known;
+  });
+}
+
+function canaryList(value: unknown): readonly string[] {
+  const canaries = strings(value, 'canaries');
+  // The message must not quote one.
+  if (canaries.some((canary) => canary.length < MIN_CANARY_CHARS)) fail('canaries', `strings of at least ${MIN_CANARY_CHARS} characters`);
+  return canaries;
+}
+
+function cdpMethods(value: unknown): readonly string[] {
+  const methods = strings(value, 'blockedCdpMethods');
+  const malformed = methods.find((method) => !/^[A-Z][A-Za-z]*\.(?:[a-z][A-Za-z]*|\*)$/.test(method));
+  if (malformed !== undefined) throw new Error(`policy: "${malformed}" in blockedCdpMethods is not a DevTools method such as "Runtime.evaluate" or "Debugger.*"`);
+  return methods;
+}
+
 export function parseWebhook(value: unknown): WebhookPolicy {
   const { url, headers, minSeverity } = object(value, 'webhook', ['url', 'headers', 'minSeverity']);
   const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
@@ -129,6 +161,9 @@ export function parsePolicy(value: unknown): Policy {
     blockedOrigins: origins(raw['blockedOrigins'], 'blockedOrigins'),
     blockedTools,
     allowedUnsafeTools,
+    allowedSecrets: secretKinds(raw['allowedSecrets']),
+    canaries: canaryList(raw['canaries']),
+    blockedCdpMethods: cdpMethods(raw['blockedCdpMethods']),
     maxToolOutputBytes: max as number,
     ...(raw['webhook'] === undefined ? {} : { webhook: parseWebhook(raw['webhook']) }),
   };
@@ -137,6 +172,10 @@ export function parsePolicy(value: unknown): Policy {
 /** An explicit block always wins over an exception. */
 export function isToolBlocked({ blockedTools, allowedUnsafeTools }: Policy, tool: string): boolean {
   return blockedTools.includes(tool) || (UNSAFE_TOOLS.has(tool) && !allowedUnsafeTools.includes(tool));
+}
+
+export function isCdpMethodBlocked({ blockedCdpMethods }: Policy, method: string): boolean {
+  return blockedCdpMethods.includes(method) || blockedCdpMethods.includes(`${method.split('.')[0]}.*`);
 }
 
 export interface TightenedPolicy {
@@ -155,6 +194,7 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
     mode: file.mode === 'audit' && base.mode === 'enforce',
     trustedOrigins: file.trustedOrigins.some((origin) => !base.trustedOrigins.includes(origin)),
     allowedUnsafeTools: file.allowedUnsafeTools.some((tool) => !base.allowedUnsafeTools.includes(tool)),
+    allowedSecrets: file.allowedSecrets.some((kind) => !base.allowedSecrets.includes(kind)),
     maxToolOutputBytes: file.maxToolOutputBytes > base.maxToolOutputBytes,
     // It would send audit events to an address the user never chose.
     webhook: file.webhook !== undefined,
@@ -165,6 +205,8 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
       sensitiveOrigins: union(base.sensitiveOrigins, file.sensitiveOrigins),
       blockedOrigins: union(base.blockedOrigins, file.blockedOrigins),
       blockedTools: union(base.blockedTools, file.blockedTools),
+      canaries: union(base.canaries, file.canaries),
+      blockedCdpMethods: union(base.blockedCdpMethods, file.blockedCdpMethods),
       maxToolOutputBytes: Math.min(base.maxToolOutputBytes, file.maxToolOutputBytes),
     },
     ignored: (Object.keys(loosens) as (keyof Policy)[]).filter((field) => loosens[field]),

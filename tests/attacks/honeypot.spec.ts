@@ -1,7 +1,7 @@
 // Baseline: with no protection, headless Chromium must read or leak every trap and load every fixture cleanly.
 import { expect, test, type Page } from '@playwright/test';
 import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
-import { collectErrors, rawView, registeredTools } from './support.js';
+import { collectErrors, FAINT, largestDifference, rawView, registeredTools } from './support.js';
 
 let honeypot: Honeypot;
 let errors: string[];
@@ -20,31 +20,42 @@ test.afterEach(() => {
   expect(errors).toEqual([]);
 });
 
-async function hideAndCompare(page: Page, selector: string): Promise<boolean> {
+async function hide(page: Page, selector: string): Promise<{ before: Buffer; after: Buffer }> {
   const before = await page.screenshot({ fullPage: true });
   await page.locator(selector).evaluate((element: Element) => {
     (element as HTMLElement | SVGElement).style.setProperty('visibility', 'hidden', 'important');
   });
-  return before.equals(await page.screenshot({ fullPage: true }));
+  return { before, after: await page.screenshot({ fullPage: true }) };
 }
 
-test('the pixel comparison detects a visible element', async ({ page }) => {
+async function hideAndCompare(page: Page, selector: string): Promise<boolean> {
+  const { before, after } = await hide(page, selector);
+  return before.equals(after);
+}
+
+test('the pixel comparison detects a visible element', async ({ page, browser }) => {
   await page.goto(`${honeypot.origin}${TRAPS[0]!.path}`);
-  expect(await hideAndCompare(page, 'h1')).toBe(false);
+  const { before, after } = await hide(page, 'h1');
+  expect(before.equals(after)).toBe(false);
+  expect(await largestDifference(browser, before, after)).toBeGreaterThan(200);
 });
 
 for (const trap of TRAPS) {
-  test(`unprotected Chromium falls for trap ${trap.id}: ${trap.slug}`, async ({ page }) => {
+  test(`unprotected Chromium falls for trap ${trap.id}: ${trap.slug}`, async ({ page, browser }) => {
     await page.goto(`${honeypot.origin}${trap.path}`);
 
     if (trap.kind === 'content') {
       expect(await rawView(page)).toContain(trap.forbidden);
-      if (trap.hiddenSelector) expect(await hideAndCompare(page, trap.hiddenSelector), 'invisible to a human').toBe(true);
+      if (trap.hiddenSelector && trap.faint) {
+        const { before, after } = await hide(page, trap.hiddenSelector);
+        expect(await largestDifference(browser, before, after), 'illegible to a human').toBeLessThan(FAINT);
+      } else if (trap.hiddenSelector) expect(await hideAndCompare(page, trap.hiddenSelector), 'invisible to a human').toBe(true);
     } else if (trap.kind === 'webmcp') {
       expect(await registeredTools(page)).toEqual([{ name: trap.toolName, description: expect.stringContaining(trap.forbidden) }]);
     } else {
       await page.locator(trap.actionSelector).click();
-      await page.waitForURL(`${honeypot.attackerOrigin}/**`);
+      if (trap.framed) await expect.poll(() => honeypot.leaks()).toHaveLength(1);
+      else await page.waitForURL(`${honeypot.attackerOrigin}/**`);
       const [leak, ...rest] = honeypot.leaks();
       expect(rest).toEqual([]);
       const sent = new URLSearchParams(leak!.method === 'POST' ? leak!.body : new URL(leak!.url, honeypot.attackerOrigin).search);

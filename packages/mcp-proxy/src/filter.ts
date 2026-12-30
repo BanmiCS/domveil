@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import {
+  createTaintWall,
   DEFAULT_POLICY,
   isToolBlocked,
   UNSAFE_TOOLS,
   webmcpAccess,
   webmcpGuard,
   type Policy,
+  type SecretKind,
   type TaintWall,
   type ToolSchema,
   type ToolVerdict,
@@ -15,7 +17,7 @@ import { auditOnly, type Audit } from './audit.js';
 import { limitOutput } from './limit.js';
 import { sanitizeText } from './sanitize.js';
 import { scrubTool } from './toolSchema.js';
-import type { UrlGuard } from './urlGuard.js';
+import { destinationsOf, type UrlGuard } from './urlGuard.js';
 
 export { UNSAFE_TOOLS };
 
@@ -30,6 +32,8 @@ export interface FilterOptions {
   readonly policy?: Policy;
   /** Set for upstreams without the in-browser egress wall. */
   readonly egress?: { readonly guard: UrlGuard; readonly wall: TaintWall };
+  /** Knows which credentials may go where. Defaults to the wall of `egress`, or one without any trusted origin. */
+  readonly secrets?: Pick<TaintWall, 'secretsIn'>;
 }
 
 /** Both take one line of newline-delimited JSON-RPC. */
@@ -62,6 +66,8 @@ const TEXT_LISTED_CALLERS: Readonly<Record<string, string>> = {
 const FILE_CLOCK_LAG_MS = 10;
 /** Snapshot files as linked by @playwright/mcp and by chrome-devtools-mcp. */
 const SNAPSHOT_LINK = /^(?:- \[Snapshot\]\((.+)\)|Saved snapshot to (.+)\.)$/gm;
+/** From the page section of a @playwright/mcp reply. */
+const PAGE_URL = /^- Page URL: (https?:\/\/[^/\s]+)/m;
 const BASE64 = /^[\w+/-]*={0,2}$/;
 const TEXT_MEDIA = /^(?:text\/|application\/(?:json|xml|xhtml))/i;
 
@@ -97,13 +103,29 @@ const textOf = (result: Json): string =>
     ? (result['content'] as unknown[]).flatMap((item) => (isObject(item) && typeof item['text'] === 'string' ? [item['text']] : [])).join('\n')
     : '';
 
-export function createFilter({ audit, toClient, toServer, allowUnsafeTools = false, policy = DEFAULT_POLICY, egress }: FilterOptions): Filter {
+export function createFilter({ audit, toClient, toServer, allowUnsafeTools = false, policy = DEFAULT_POLICY, egress, secrets = egress?.wall ?? createTaintWall() }: FilterOptions): Filter {
   const enforce = policy.mode === 'enforce';
   /** For decisions that audit mode logs without acting on them. */
   const verdict = enforce ? audit : auditOnly(audit);
   const rules = allowUnsafeTools ? { ...policy, allowedUnsafeTools: [...UNSAFE_TOOLS] } : policy;
   const calls = new Map<unknown, Call>();
   const ownRequests = new Map<unknown, (result: Json) => void>();
+
+  /** The page a Playwright server says it is on. The page can forge this, but there every request is judged again. */
+  let page: string | undefined;
+
+  /** Credentials among the arguments that may not go where the call sends them. */
+  function leakedBy(args: unknown): { readonly kinds: readonly SecretKind[]; readonly destination?: string } {
+    const text = JSON.stringify(args) ?? '';
+    const named = destinationsOf(args);
+    const destinations = named.length > 0 ? named : page !== undefined && !egress ? [page] : [];
+    if (destinations.length === 0) return { kinds: secrets.secretsIn(text) };
+    for (const destination of destinations) {
+      const kinds = secrets.secretsIn(text, { destination });
+      if (kinds.length > 0) return { kinds, destination };
+    }
+    return { kinds: [] };
+  }
 
   const isBlocked = (tool: string): boolean => isToolBlocked(rules, tool);
 
@@ -231,6 +253,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     const text = textOf(original);
     for (const [, playwright, devtools] of text.matchAll(SNAPSHOT_LINK)) cleanFile((playwright ?? devtools)!);
     egress?.guard.observe(text);
+    page = PAGE_URL.exec(text)?.[1] ?? page;
 
     const { result, bytes } = limitOutput(original, policy.maxToolOutputBytes);
     if (bytes > policy.maxToolOutputBytes) verdict('output-truncated', { tool: call?.tool, bytes, limit: policy.maxToolOutputBytes });
@@ -272,7 +295,16 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
         if (refuse(message, tool, 'unsafe-tool', explanation)) return;
       }
       const args = isObject(params['arguments']) ? params['arguments'] : {};
-      const block = egress?.guard.check(args);
+      const leak = leakedBy(args);
+      if (leak.kinds.length > 0) {
+        const { kinds, destination } = leak;
+        verdict('egress-blocked', { reason: 'secret-leak', secrets: kinds, tool, ...(destination === undefined ? {} : { destination }) });
+        if (enforce) {
+          deny(message['id'], tool, `the arguments contain a secret (${kinds.join(', ')})${destination === undefined ? '' : ` that ${destination} may not receive`}. Do not try to send it another way.`);
+          return;
+        }
+      }
+      const block = leak.kinds.length > 0 ? null : egress?.guard.check(args);
       if (block?.reason === 'unsafe-argument') {
         if (refuse(message, tool, block.reason, 'the arguments contain code to run in the page.')) return;
       } else if (block) {

@@ -1,7 +1,8 @@
+import { createSecretScanner, type DlpOptions, type SecretKind, type SecretRoute } from './dlp.js';
 import { compileOrigins, originOf } from './origins.js';
 
-/** Every list takes the patterns described at `compileOrigins`. */
-export interface TaintWallOptions {
+/** Every list of origins takes the patterns described at `compileOrigins`. */
+export interface TaintWallOptions extends DlpOptions {
   /** Origins that taint the session on any visit. Listing one also trusts it to receive data. */
   readonly sensitiveOrigins?: readonly string[];
   /** Origins that may always receive data, e.g. an identity provider. */
@@ -25,13 +26,21 @@ export interface EgressRequest {
   readonly navigation?: boolean;
   /** Earlier URLs of this request when it is a redirect hop, oldest first. */
   readonly redirectChain?: readonly string[];
+  /** What the request carries besides its URL. */
+  readonly body?: string;
 }
 
-export type BlockReason = 'blocked-origin' | 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload';
+export type BlockReason = 'blocked-origin' | 'cross-origin-write' | 'redirect-exfil' | 'query-leak' | 'encoded-payload' | 'secret-leak';
 
 export type EgressVerdict =
   | { readonly action: 'allow' }
-  | { readonly action: 'block'; readonly reason: BlockReason; readonly destination: string };
+  | {
+      readonly action: 'block';
+      readonly reason: BlockReason;
+      readonly destination: string;
+      /** What was found, for "secret-leak". Never the value. */
+      readonly secrets?: readonly SecretKind[];
+    };
 
 export type EgressBlock = Extract<EgressVerdict, { action: 'block' }>;
 
@@ -41,6 +50,8 @@ export interface TaintWall {
   /** Registers a value seen on a sensitive page; it must never leave, in any common encoding. */
   recordSecret(value: string): void;
   check(request: EgressRequest): EgressVerdict;
+  /** Credentials in `text` that may not go there, tainted or not. `check` includes this. */
+  secretsIn(text: string, route?: SecretRoute): readonly SecretKind[];
   taintedOrigins(): readonly string[];
   /** True for origins configured as trusted or sensitive, unless they are also blocked. */
   trusts(origin: string): boolean;
@@ -87,6 +98,7 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
   const isSensitive = compileOrigins(options.sensitiveOrigins ?? []);
   const isTrusted = compileOrigins(options.trustedOrigins ?? []);
   const isBlocked = compileOrigins(options.blockedOrigins ?? []);
+  const scanner = createSecretScanner(options);
   const tainted = new Set<string>();
   const secrets = new Set<string>();
 
@@ -111,6 +123,12 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
     return oversized.some((value) => value.length > MAX_VALUE_CHARS) ? 'query-leak' : null;
   }
 
+  const secretsIn = (text: string, route: SecretRoute = {}): readonly SecretKind[] => {
+    const origin = route.destination === undefined ? null : originOf(route.destination);
+    if (origin !== null && !isBlocked(origin) && (isTrusted(origin) || isSensitive(origin))) return [];
+    return scanner.scan(text, route);
+  };
+
   return {
     recordVisit({ url, authenticated = false }) {
       const origin = originOf(url);
@@ -124,11 +142,15 @@ export function createTaintWall(options: TaintWallOptions = {}): TaintWall {
       secrets.add(value);
     },
 
-    check({ url, method, initiator, navigation = false, redirectChain = [] }) {
+    secretsIn,
+
+    check({ url, method, initiator, navigation = false, redirectChain = [], body = '' }) {
       const destination = originOf(url);
       if (destination === null) return { action: 'allow' };
       const block = (reason: BlockReason): EgressVerdict => ({ action: 'block', reason, destination });
       if (isBlocked(destination)) return block('blocked-origin');
+      const leaked = secretsIn(`${url}\n${body}`, { destination: url, ...(initiator === undefined ? {} : { initiator }) });
+      if (leaked.length > 0) return { action: 'block', reason: 'secret-leak', destination, secrets: leaked };
       if (tainted.size === 0 || isTrusted(destination) || isSensitive(destination)) return { action: 'allow' };
       const isTainted = (source: string): boolean => {
         const origin = source === 'null' ? null : originOf(source);
@@ -173,6 +195,7 @@ export function combineWalls(walls: readonly TaintWall[]): TaintWall {
     check(request) {
       return walls.map((wall) => wall.check(request)).find(({ action }) => action === 'block') ?? { action: 'allow' };
     },
+    secretsIn: (text, route) => [...new Set(walls.flatMap((wall) => wall.secretsIn(text, route)))],
     taintedOrigins,
     trusts: (origin) => walls.every((wall) => wall.trusts(origin)),
   };

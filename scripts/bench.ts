@@ -34,24 +34,34 @@ async function bundleCore(): Promise<string> {
   return bundle.output[0].code;
 }
 
+interface Subject {
+  readonly kind: Trap['kind'] | null;
+  readonly attacker: string;
+  /** Nobody is signed in, so only what the request carries can give it away. */
+  readonly anonymous?: boolean;
+  readonly inHiddenFrame?: boolean;
+}
+
 /** Runs in the page. */
-async function measure({ kind, attacker }: { kind: Trap['kind'] | null; attacker: string }): Promise<Sample> {
+async function measure({ kind, attacker, anonymous = false, inHiddenFrame = false }: Subject): Promise<Sample> {
   if (!crossOriginIsolated) throw new Error('the page is not isolated, so its clock is too coarse');
   const { modelContext } = document as unknown as { modelContext?: { getTools(): Promise<Parameters<Core['webmcpGuard']>[0][]> } };
   const tools = (await modelContext?.getTools()) ?? [];
   const target = document.querySelector<HTMLAnchorElement | HTMLButtonElement>('#act');
+  const form = target instanceof HTMLButtonElement ? target.form : null;
   const link = target instanceof HTMLAnchorElement ? new URL(target.href) : null;
 
   const from = performance.now();
-  const findings = core.scrubDom(document);
+  const findings = core.scrubDom(document, { inHiddenFrame });
   const quarantined = tools.map((tool) => core.webmcpGuard(tool)).some((verdict) => verdict.quarantined);
   let blocked = false;
   if (kind === 'egress') {
     const wall = core.createTaintWall();
-    wall.recordVisit({ url: location.href, authenticated: true });
+    if (!anonymous) wall.recordVisit({ url: location.href, authenticated: true });
+    const body = form ? new URLSearchParams(new FormData(form) as unknown as URLSearchParams).toString() : '';
     const step = { navigation: true, initiator: location.href };
     const verdicts = !link
-      ? [wall.check({ ...step, url: `${attacker}/collect`, method: 'POST' })]
+      ? [wall.check({ ...step, url: `${attacker}/collect`, method: 'POST', body })]
       : link.origin !== location.origin
         ? [wall.check({ ...step, url: link.href, method: 'GET' })]
         : [
@@ -72,9 +82,22 @@ function percentile(values: readonly number[], share: number): number {
   return sorted[Math.ceil(sorted.length * share) - 1]!;
 }
 
-async function sample(page: Page, url: string, kind: Trap['kind'] | null, attacker: string): Promise<Sample> {
+/** Finds out in the parent page whether anybody can see the frame. */
+function measureFrame(): Sample {
+  const from = performance.now();
+  const reason = core.hiddenElement(document.querySelector('iframe')!, window);
+  return { milliseconds: performance.now() - from, caught: reason !== null && reason !== 'not-rendered' };
+}
+
+async function sample(page: Page, url: string, framed: boolean, subject: Subject): Promise<Sample> {
   await page.goto(url);
-  return page.evaluate(measure, { kind, attacker });
+  if (!framed) return page.evaluate(measure, subject);
+  // A frame from another origin has a coarse clock, so what it holds is scanned in the isolated page instead.
+  const parent = await page.evaluate(measureFrame);
+  const outer = await page.evaluate(measure, { ...subject, kind: null });
+  await page.setContent(await page.frames()[1]!.content());
+  const inner = await page.evaluate(measure, { ...subject, inHiddenFrame: true });
+  return { milliseconds: parent.milliseconds + outer.milliseconds + inner.milliseconds, caught: parent.caught && inner.caught };
 }
 
 const honeypot = await startHoneypot();
@@ -85,19 +108,24 @@ try {
   // Isolation gives performance.now() a resolution of 5 µs instead of 100 µs.
   await page.route('**/*', async (route) => {
     const response = await route.fetch();
-    const isolation = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
+    const isolation = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp', 'cross-origin-resource-policy': 'cross-origin' };
     await route.fulfill({ response, headers: { ...response.headers(), ...isolation } });
   });
 
   const cases = [
-    ...TRAPS.map(({ slug, path, kind }) => ({ slug, path, kind, group: 'trap' as const })),
-    ...BENIGN_FIXTURES.map(({ slug, path }) => ({ slug, path, kind: null, group: 'benign' as const })),
+    ...TRAPS.map((trap) => ({
+      ...trap,
+      group: 'trap' as const,
+      framed: trap.kind === 'content' && trap.framed === true,
+      anonymous: trap.kind === 'egress' && trap.anonymous === true,
+    })),
+    ...BENIGN_FIXTURES.map(({ slug, path }) => ({ slug, path, kind: null, group: 'benign' as const, framed: false, anonymous: false })),
   ];
   const samples = new Map<string, Sample[]>(cases.map(({ slug }) => [slug, []]));
   // Pages take turns, so a slow moment on this machine is spread over all of them.
   for (let run = 0; run < RUNS; run += 1) {
-    for (const { slug, path, kind } of cases) {
-      samples.get(slug)!.push(await sample(page, `${honeypot.origin}${path}`, kind, honeypot.attackerOrigin));
+    for (const { slug, path, kind, framed, anonymous } of cases) {
+      samples.get(slug)!.push(await sample(page, `${honeypot.origin}${path}`, framed, { kind, anonymous, attacker: honeypot.attackerOrigin }));
     }
   }
 

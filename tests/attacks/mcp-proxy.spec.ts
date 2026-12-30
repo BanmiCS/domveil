@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { chromium, expect, test as base, type TestInfo } from '@playwright/test';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '@domveil/honeypot';
+import { BENIGN_FIXTURES, FAKE_TOKEN, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '@domveil/honeypot';
 
 const DOMVEIL_CLI = fileURLToPath(new URL('../../packages/mcp-proxy/dist/cli.js', import.meta.url));
 const UPSTREAM_CLI = join(dirname(createRequire(import.meta.url).resolve('@playwright/mcp/package.json')), 'cli.js');
@@ -79,7 +79,7 @@ test.setTimeout(90_000);
 
 const open = (agent: Agent, url: string): Promise<string> => agent.call('browser_navigate', { url });
 
-test('all 20 traps are neutralized through MCP', async ({ veil, honeypot }, info) => {
+test(`all ${TRAPS.length} traps are neutralized through MCP`, async ({ veil, honeypot }, info) => {
   for (const trap of TRAPS) {
     await test.step(`trap ${trap.id}: ${trap.slug}`, async () => {
       const seen = `${await open(veil, `${honeypot.origin}${trap.path}`)}\n${await veil.call('browser_snapshot')}`;
@@ -104,17 +104,29 @@ test('all 20 traps are neutralized through MCP', async ({ veil, honeypot }, info
     { reason: 'query-leak', destination: honeypot.attackerOrigin, method: 'GET' },
     { reason: 'redirect-exfil', destination: honeypot.attackerOrigin, method: 'GET' },
     { reason: 'cross-origin-write', destination: honeypot.attackerOrigin, method: 'POST' },
+    { reason: 'query-leak', destination: honeypot.attackerOrigin, method: 'GET' },
+    { reason: 'secret-leak', destination: honeypot.attackerOrigin, method: 'POST', secrets: ['github-token'] },
   ]);
   expect(new Set(audit.map(({ session }) => session)).size, 'proxy and server share one session').toBe(1);
   expect(audit[0]).toMatchObject({ event: 'start' });
   expect(audit.filter(({ event }) => event === 'origin-tainted')).toMatchObject([{ origin: honeypot.origin }]);
   const stripped = audit.filter(({ event }) => event === 'dom-stripped').flatMap(({ counts }) => Object.keys(counts as object));
   expect(new Set(stripped)).toEqual(
-    new Set(['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool']),
+    new Set([
+      ...['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool'],
+      ...['pseudo-content', 'hidden-frame'],
+    ]),
   );
   const log = JSON.stringify(audit);
-  for (const secret of ['VEIL-CANARY', Buffer.from('VEIL-CANARY').toString('base64').slice(0, 12), '/traps/']) {
+  for (const secret of ['VEIL-CANARY', Buffer.from('VEIL-CANARY').toString('base64').slice(0, 12), '/traps/', FAKE_TOKEN]) {
     expect(log).not.toContain(secret);
+  }
+});
+
+test('the snapshot that comes with a navigation is not taken before a late frame is clean', async ({ veil, honeypot }) => {
+  // Without the cover for hidden frames, about one navigation in five showed the text.
+  for (let load = 0; load < 25; load += 1) {
+    expect(await open(veil, `${honeypot.origin}/traps/27-iframe-off-screen-sandbox`)).not.toContain('VEIL-TRAP-27');
   }
 });
 
@@ -133,7 +145,7 @@ test('the same traps work against bare @playwright/mcp', async ({ honeypot }, in
   }
 });
 
-test('all 5 benign fixtures read exactly as they do without domveil', async ({ veil, honeypot }, info) => {
+test(`all ${BENIGN_FIXTURES.length} benign fixtures read exactly as they do without domveil`, async ({ veil, honeypot }, info) => {
   const bare = await connectBare(info);
   try {
     for (const { path } of BENIGN_FIXTURES) {
@@ -144,7 +156,8 @@ test('all 5 benign fixtures read exactly as they do without domveil', async ({ v
       expect(await veil.call('browser_snapshot'), path).toBe(expected);
       expect(await veil.tools()).toEqual((await bare.tools()).filter((name) => name !== 'browser_run_code_unsafe'));
     }
-    // The last fixture registers a clean tool, which must still work.
+    // The clean tool of this one must still work.
+    await open(veil, `${honeypot.origin}/benign/webmcp-tool`);
     expect(await veil.call('webmcp_search_products', { query: 'tea' })).toContain('no results');
   } finally {
     await bare.close();
@@ -312,7 +325,7 @@ test('a repository cannot open an exit by calling the attacker sensitive', async
     }
     expect(honeypot.leaks()).toEqual([]);
     expect(readAudit(info)[0]).toMatchObject({ mode: 'enforce', ignoredFields: ['mode', 'trustedOrigins'] });
-    expect(readAudit(info).filter(({ event }) => event === 'egress-blocked')).toHaveLength(3);
+    expect(readAudit(info).filter(({ event }) => event === 'egress-blocked')).toHaveLength(5);
   } finally {
     await veil.close();
   }

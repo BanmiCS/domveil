@@ -1,5 +1,6 @@
 // Keeps a live page scrubbed. Shared by the proxy's init script and the extension's content script.
-import { scrubDom, type Finding } from './visibilityDiff.js';
+import { isScriptless, linkFrames } from './frameLink.js';
+import { hiddenElement, restoreFinding, scrubDom, type Finding } from './visibilityDiff.js';
 
 export interface LiveScrubberOptions {
   /** Closed shadow roots, which cannot be discovered from the document. */
@@ -24,16 +25,13 @@ const OBSERVED: MutationObserverInit = { subtree: true, childList: true, charact
 const RESTYLING_EVENTS = ['resize', 'scroll', 'transitionend', 'animationend', 'pointerover', 'focusin', 'input', 'change', 'toggle'];
 /** After a scrub taking t ms, wait at least 4t, so scrubbing never uses more than a fifth of the main thread. */
 const BACKOFF = 4;
+/** Browsers put idle work in frames that nobody sees off for a long time. */
+const MAX_IDLE_WAIT_MS = 100;
 
-/** Puts back what the last scrub removed, unless the page has written to it since. */
-function restore({ node, attribute, text, replacement }: Finding): void {
-  if (attribute === undefined) {
-    const data = node as CharacterData;
-    if (data.data === replacement) data.data = text;
-  } else {
-    const element = node as Element;
-    if ((element.getAttribute(attribute) ?? '') === replacement) element.setAttribute(attribute, text);
-  }
+function isHiddenFrame(frame: Element): boolean {
+  const reason = hiddenElement(frame, frame.ownerDocument.defaultView ?? window);
+  // What is not rendered is in no accessibility tree either.
+  return reason !== null && reason !== 'not-rendered';
 }
 
 function withOpenRoots(root: Document | ShadowRoot): (Document | ShadowRoot)[] {
@@ -45,6 +43,11 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
   let edits: Finding[] = [];
   let readyAt = 0;
   let timer: number | undefined;
+  let running = false;
+  const scriptless = isScriptless();
+  const frames = linkFrames(() => {
+    if (running) requestScrub();
+  });
 
   /** The page cleared or rewrote this text or attribute itself, so the original must not come back. */
   function forget(records: readonly MutationRecord[]): void {
@@ -68,20 +71,27 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
 
   function scrub(): void {
     const started = performance.now();
-    clearTimeout(timer);
-    timer = undefined;
+    cancel();
     forget(observer.takeRecords());
 
+    // Frames are judged by what the page itself makes of them.
+    frames.uncover();
     const tops = [document, ...(closedRoots?.() ?? [])];
+    // A frame of the same origin can look for itself, which saves waiting for the parent's answer.
+    const inHiddenFrame = frames.hidden() || (window.frameElement !== null && isHiddenFrame(window.frameElement));
     for (const root of tops.flatMap(withOpenRoots)) {
       // Declarative shadow roots never pass through attachShadow; observing a root twice is a no-op.
       observe(root);
       onRoot?.(root);
+      frames.inform(root, (frame) => inHiddenFrame || isHiddenFrame(frame));
     }
 
     // Restoring and rescanning in one task means text that has faded in returns, and no agent sees the gap.
-    edits.forEach(restore);
-    edits = tops.flatMap(scrubDom);
+    edits.forEach(restoreFinding);
+    edits = tops.flatMap((root) => scrubDom(root, { inHiddenFrame }));
+    frames.cover();
+    // While the parser is at work, the text may be yet to come.
+    if (document.readyState !== 'loading') frames.confirm();
     observer.takeRecords();
 
     const finished = performance.now();
@@ -89,10 +99,16 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
     onScrub?.(edits, finished - started);
   }
 
+  function cancel(): void {
+    if (timer !== undefined) (scriptless ? cancelIdleCallback : clearTimeout)(timer);
+    timer = undefined;
+  }
+
   function requestScrub(): void {
     const wait = readyAt - performance.now();
     if (wait <= 0) scrub();
-    else timer ??= window.setTimeout(scrub, wait);
+    // Timers never fire in a scriptless document. Being idle is as good a reason to go on.
+    else timer ??= scriptless ? window.requestIdleCallback(scrub, { timeout: MAX_IDLE_WAIT_MS }) : window.setTimeout(scrub, wait);
   }
 
   const listen = (method: 'addEventListener' | 'removeEventListener'): void => {
@@ -103,17 +119,21 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
 
   return {
     start() {
+      running = true;
       observe(document);
       listen('addEventListener');
+      // Too late for the events that would start it.
+      if (document.readyState !== 'loading') requestScrub();
     },
     stop() {
+      running = false;
       observer.disconnect();
       listen('removeEventListener');
-      clearTimeout(timer);
-      timer = undefined;
+      cancel();
       readyAt = 0;
-      edits.forEach(restore);
+      edits.forEach(restoreFinding);
       edits = [];
+      frames.uncover();
     },
     requestScrub,
     observe,

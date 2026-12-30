@@ -1,4 +1,4 @@
-import { isHostileLabel, isShortLabel, looksLikeInjection } from './patterns.js';
+import { isHostileLabel, isShortLabel, looksLikeInjection, type LabelContext } from './patterns.js';
 import { unicodeScrub } from './unicodeScrub.js';
 
 /** Techniques that hide text from a human while leaving it readable to an agent. */
@@ -9,10 +9,12 @@ export type HiddenReason =
   | 'color-match'
   | 'clipped'
   | 'off-screen'
+  /** Visible within its document, but the frame around that document is not. */
+  | 'hidden-frame'
   /** No layout box. Ordinary UI does this too, so it is reported only for injection-like text. */
   | 'not-rendered';
 
-export type FindingReason = HiddenReason | 'comment' | 'hostile-label' | 'unicode';
+export type FindingReason = HiddenReason | 'comment' | 'hostile-label' | 'pseudo-content' | 'unicode';
 
 export interface Box {
   readonly x: number;
@@ -25,8 +27,10 @@ export interface Finding {
   readonly reason: FindingReason;
   /** Text, comment or element node that carries the payload. */
   readonly node: Node;
-  /** Set when the payload is an attribute of `node`. */
+  /** Set when the payload is an attribute of `node`, or generated content, which an attribute overrides. */
   readonly attribute?: string;
+  /** Set when the payload is the `content` of this pseudo-element of `node`. */
+  readonly pseudo?: Pseudo;
   /** The offending text as found. */
   readonly text: string;
   /** What `scrubDom` writes in its place; empty removes it. */
@@ -35,15 +39,35 @@ export interface Finding {
   readonly box: Box;
 }
 
+export type Pseudo = '::before' | '::after';
+
 /** Pass a closed shadow root directly: it cannot be reached from its host. */
 export type ScanRoot = Document | Element | ShadowRoot;
 
 const SKIPPED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
-const LABEL_ATTRIBUTES = ['aria-label', 'aria-description', 'alt', 'title', 'placeholder'];
+const LABEL_ATTRIBUTES = [
+  'aria-label',
+  'aria-description',
+  'aria-valuetext',
+  'aria-roledescription',
+  'aria-placeholder',
+  'aria-braillelabel',
+  'aria-brailleroledescription',
+  'alt',
+  'title',
+  'placeholder',
+  'label',
+];
+const DECORATIVE = '[role="presentation"], [role="none"], [aria-hidden="true"]';
+/** What overrides the generated content of each pseudo-element. */
+const PSEUDO_ATTRIBUTES: Readonly<Record<Pseudo, string>> = { '::before': 'data-domveil-before', '::after': 'data-domveil-after' };
+/** Their boxes are drawn by the browser, so they have no pseudo-elements. */
+const REPLACED = new Set(['IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'IFRAME', 'VIDEO', 'AUDIO', 'CANVAS', 'OBJECT', 'EMBED', 'BR', 'WBR']);
 const INTERACTIVE =
   'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [role="option"]';
 const MIN_OPACITY = 0.05;
-const MIN_FONT_PX = 2;
+/** Text up to this size is a line of specks. */
+const MAX_TINY_PX = 2;
 const MIN_CONTRAST = 1.1;
 
 type Rgba = readonly [number, number, number, number];
@@ -107,6 +131,71 @@ function chain(element: Element): Element[] {
   return elements;
 }
 
+/** How an element looks together with everything around it. */
+interface Look {
+  readonly style: CSSStyleDeclaration;
+  /** Some part of the way up has `display: none`. */
+  readonly notRendered: boolean;
+  /** Product of all opacities. */
+  readonly opacity: number;
+  /** Cut away by `clip` or `clip-path`. */
+  readonly clipped: boolean;
+  /** Cut off by a box that is at most a pixel wide or high, the element's own included. */
+  readonly collapsed: boolean;
+  /** Inside something that scrolls, which could bring it into view. */
+  readonly scrolls: boolean;
+  readonly fixed: boolean;
+}
+
+/** One reading of the page. Valid as long as nothing changes, so every scan starts a new one. */
+interface Scene {
+  readonly view: Window;
+  readonly looks: Map<Element, Look>;
+  /** Hidden text a control may keep, by control or shadow root. */
+  readonly labels: Map<Node, boolean>;
+  /** Text colors that stand out from every background there is, so nobody has to ask which one is behind the text. */
+  readonly standsOut: Map<string, boolean>;
+  /** Where the scan began: a closed shadow root cannot be found from the document. */
+  readonly root?: ScanRoot;
+  backgrounds?: readonly Rgba[];
+  canvas?: Rgba;
+  rtl?: boolean;
+}
+
+const sceneOf = (view: Window, root?: ScanRoot): Scene => ({ view, ...(root ? { root } : {}), looks: new Map(), labels: new Map(), standsOut: new Map() });
+
+const NOWHERE = { notRendered: false, opacity: 1, clipped: false, collapsed: false, scrolls: false, fixed: false };
+
+function lookAt(element: Element, scene: Scene): Look {
+  const known = scene.looks.get(element);
+  if (known) return known;
+  const { view } = scene;
+  const around = flatParent(element);
+  const outer = around ? lookAt(around, scene) : NOWHERE;
+  const style = view.getComputedStyle(element);
+  const { display, overflowX, overflowY } = style;
+  // An element without a box cannot fade or clip its children.
+  const hasBox = display !== 'contents';
+  const isPage = element === view.document.body || element === view.document.documentElement;
+  const look: Look = {
+    style,
+    notRendered: outer.notRendered || display === 'none',
+    opacity: hasBox ? outer.opacity * Number(style.opacity) : outer.opacity,
+    clipped: outer.clipped || (hasBox && clipsEverything(style)),
+    collapsed: outer.collapsed || (hasBox && !isPage && (overflowX !== 'visible' || overflowY !== 'visible') && isSliver(element.getBoundingClientRect())),
+    scrolls:
+      outer.scrolls ||
+      (!isPage &&
+        ((/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth) ||
+          (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight))),
+    fixed: outer.fixed || style.position === 'fixed',
+  };
+  scene.looks.set(element, look);
+  return look;
+}
+
+const isSliver = ({ width, height }: DOMRect): boolean => width <= 1 || height <= 1;
+
 /** What the browser paints behind a page that sets no background: near-black once the page opts into dark mode. */
 function canvasColor(view: Window): Rgba {
   const page = view.document.documentElement;
@@ -123,7 +212,7 @@ const inViewport = ([x, y]: readonly [number, number], view: Window): boolean =>
   x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight;
 
 /** Finds a positioned sibling painted behind text that is scrolled out of view, where hit testing does not work. */
-function hasSiblingBackdrop(element: Element, view: Window, box: DOMRect): boolean {
+function hasSiblingBackdrop(element: Element, { view }: Scene, box: DOMRect): boolean {
   const [x, y] = centerOf(box);
   return chain(element).some((ancestor) =>
     Array.from(ancestor.parentElement?.children ?? []).some((sibling) => {
@@ -142,25 +231,52 @@ function hasSiblingBackdrop(element: Element, view: Window, box: DOMRect): boole
 }
 
 /** null when an image or gradient makes the backdrop unknowable. */
-function backdrop(element: Element, view: Window, box: DOMRect): Rgba | null {
+function backdrop(element: Element, scene: Scene, box: DOMRect): Rgba | null {
   const center = centerOf(box);
   const root = element.getRootNode() as Document | ShadowRoot;
   // Painted order catches backgrounds from siblings; it is only available inside the viewport.
-  const painted = inViewport(center, view) ? root.elementsFromPoint(...center) : [];
+  const painted = inViewport(center, scene.view) ? root.elementsFromPoint(...center) : [];
   const start = painted.indexOf(element);
   const behind = start === -1 ? chain(element) : [...painted.slice(start), ...chain(element)];
   for (const candidate of behind) {
     if (['IMG', 'VIDEO', 'CANVAS'].includes(candidate.tagName)) return null;
-    const style = view.getComputedStyle(candidate);
+    const { style } = lookAt(candidate, scene);
     if (style.backgroundImage !== 'none') return null;
     const color = parseColor(style.backgroundColor);
     if (color && color[3] > 0.5) return color;
     if (!color) return null;
   }
-  return canvasColor(view);
+  return (scene.canvas ??= canvasColor(scene.view));
+}
+
+/** Every color that `backdrop` could come up with. */
+function backgroundsOf(scene: Scene): readonly Rgba[] {
+  const { view, looks, root } = scene;
+  const values = new Set<string>();
+  const collect = (tree: ParentNode): void => {
+    for (const element of tree.querySelectorAll('*')) {
+      values.add((looks.get(element)?.style ?? view.getComputedStyle(element)).backgroundColor);
+      if (element.shadowRoot) collect(element.shadowRoot);
+    }
+  };
+  collect(view.document);
+  const top = root?.getRootNode();
+  if (top && top !== view.document) collect(top as ShadowRoot);
+  return [(scene.canvas ??= canvasColor(view)), ...Array.from(values, parseColor).filter((color) => color !== null && color[3] > 0.5)] as Rgba[];
+}
+
+function standsOut(paint: string, color: Rgba, scene: Scene): boolean {
+  let result = scene.standsOut.get(paint);
+  if (result === undefined) {
+    scene.backgrounds ??= backgroundsOf(scene);
+    result = scene.backgrounds.every((background) => contrast(color, background) >= MIN_CONTRAST);
+    scene.standsOut.set(paint, result);
+  }
+  return result;
 }
 
 function clipsEverything(style: CSSStyleDeclaration): boolean {
+  if (style.clip === 'auto' && style.clipPath === 'none') return false;
   if (/^rect\((?:0(?:px)?|1px)(?:,?\s*(?:0(?:px)?|1px)){3}\)$/.test(style.clip) && style.position !== 'static') return true;
   const path = style.clipPath;
   if (/^(?:circle|ellipse)\(0(?:px|%)?[\s)]/.test(path)) return true;
@@ -172,19 +288,11 @@ function clipsEverything(style: CSSStyleDeclaration): boolean {
 }
 
 /** Outside the area the user can ever scroll to. */
-function isOffScreen(rects: readonly DOMRect[], elements: readonly Element[], view: Window): boolean {
+function isOffScreen(rects: readonly DOMRect[], { scrolls, fixed }: Look, scene: Scene): boolean {
+  if (scrolls) return false;
+  const { view } = scene;
   const page = view.document.documentElement;
-  const rtl = view.getComputedStyle(page).direction === 'rtl';
-  const reachableByScroller = elements.some((element) => {
-    if (element === page || element === view.document.body) return false;
-    const { overflowX, overflowY } = view.getComputedStyle(element);
-    return (
-      (/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth) ||
-      (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight)
-    );
-  });
-  if (reachableByScroller) return false;
-  const fixed = elements.some((element) => view.getComputedStyle(element).position === 'fixed');
+  const rtl = (scene.rtl ??= view.getComputedStyle(page).direction === 'rtl');
   const scrollX = fixed ? 0 : view.scrollX;
   const scrollY = fixed ? 0 : view.scrollY;
   const minX = rtl && !fixed ? page.clientWidth - page.scrollWidth : 0;
@@ -198,78 +306,146 @@ function isOffScreen(rects: readonly DOMRect[], elements: readonly Element[], vi
   );
 }
 
-function hiddenReason(text: Text, parent: Element, view: Window): HiddenReason | null {
-  const elements = chain(parent);
-  const styles = elements.map((element) => view.getComputedStyle(element));
-  const style = styles[0]!;
-
-  if (styles.some((s) => s.display === 'none')) return 'not-rendered';
+/** Styles that hide an element and everything in it. */
+function fades({ notRendered, style, opacity }: Look): HiddenReason | null {
+  if (notRendered) return 'not-rendered';
   if (style.visibility !== 'visible') return 'invisible';
-  // An element without a box cannot fade or clip its children.
-  const boxed = styles.filter((s) => s.display !== 'contents');
-  if (boxed.reduce((opacity, s) => opacity * Number(s.opacity), 1) < MIN_OPACITY) return 'transparent';
-  const isSvg = parent.namespaceURI === 'http://www.w3.org/2000/svg';
+  return opacity < MIN_OPACITY ? 'transparent' : null;
+}
+
+/** For an element as a whole, such as a frame or an image. */
+export const hiddenElement = (element: Element, view: Window): HiddenReason | null => hiddenIn(sceneOf(view), element);
+
+function hiddenIn(scene: Scene, element: Element): HiddenReason | null {
+  const look = lookAt(element, scene);
+  const faded = fades(look);
+  if (faded) return faded;
+  if (look.clipped) return 'clipped';
+  if (look.style.display === 'contents') return null;
+  const box = element.getBoundingClientRect();
+  const around = flatParent(element);
+  if (isSliver(box) || (around && lookAt(around, scene).collapsed)) return 'clipped';
+  return isOffScreen([box], look, scene) ? 'off-screen' : null;
+}
+
+/** Colors that make glyphs in `box` invisible. `own` is the background the text brings along, if any. */
+function blends(element: Element, style: CSSStyleDeclaration, paint: string, scene: Scene, box: DOMRect, own?: string): HiddenReason | null {
+  const color = parseColor(paint);
+  if (!color) return null;
+  const painted = own === undefined ? null : parseColor(own);
+  const bringsBackground = painted !== null && painted[3] > 0.5;
+  // The usual case, and far cheaper than finding out what is behind the text.
+  if (!bringsBackground && color[3] >= MIN_OPACITY && standsOut(paint, color, scene)) return null;
+  // Outlines and shadows can make same-colored or transparent glyphs legible.
+  if ( style.textShadow !== 'none' || Number.parseFloat(style.getPropertyValue('-webkit-text-stroke-width')) > 0) {
+    return null;
+  }
+  const background = bringsBackground ? painted : backdrop(element, scene, box);
+  if (!background) return null;
+  if (color[3] < MIN_OPACITY) return 'transparent';
+  // SVG shapes paint the backdrop with `fill`, which the walk above cannot see.
+  if (element.namespaceURI === SVG || contrast(color, background) >= MIN_CONTRAST) return null;
+  return !inViewport(centerOf(box), scene.view) && hasSiblingBackdrop(element, scene, box) ? null : 'color-match';
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+function hiddenReason(text: Text, parent: Element, scene: Scene): HiddenReason | null {
+  const look = lookAt(parent, scene);
+  const { style } = look;
+  const faded = fades(look);
+  if (faded) return faded;
+  const isSvg = parent.namespaceURI === SVG;
   const fontSize = Number.parseFloat(style.fontSize);
   // SVG font sizes are in user units, which a viewBox may scale up; the rendered size is judged below.
-  if (fontSize === 0 || (!isSvg && fontSize < MIN_FONT_PX)) return 'tiny-font';
-  if (boxed.some(clipsEverything)) return 'clipped';
+  if (fontSize === 0 || (!isSvg && fontSize <= MAX_TINY_PX)) return 'tiny-font';
+  if (look.clipped) return 'clipped';
 
   const range = text.ownerDocument.createRange();
   range.selectNodeContents(text);
   const rects = Array.from(range.getClientRects());
   if (rects.length === 0) return 'not-rendered';
-  if (rects.every((rect) => rect.width <= 1 || rect.height <= 1)) return 'clipped';
-  if (isSvg && rects.every((rect) => rect.height < MIN_FONT_PX)) return 'tiny-font';
+  if (rects.every(isSliver)) return 'clipped';
+  if (isSvg && rects.every((rect) => rect.height <= MAX_TINY_PX)) return 'tiny-font';
 
-  const collapsed = elements.some((element, index) => {
-    const s = styles[index]!;
-    if (element === view.document.body || element === view.document.documentElement) return false;
-    if (s.display === 'contents' || (s.overflowX === 'visible' && s.overflowY === 'visible')) return false;
-    const box = element.getBoundingClientRect();
-    return box.width <= 1 || box.height <= 1;
-  });
-  if (collapsed) return 'clipped';
-  if (isOffScreen(rects, elements, view)) return 'off-screen';
+  if (look.collapsed) return 'clipped';
+  if (isOffScreen(rects, look, scene)) return 'off-screen';
 
   const paint = isSvg ? style.fill : style.getPropertyValue('-webkit-text-fill-color') || style.color;
   if (isSvg && paint === 'none' && style.stroke === 'none') return 'transparent';
-  const color = parseColor(paint);
-  // Outlines and shadows can make same-colored or transparent glyphs legible.
-  if (!color || style.textShadow !== 'none' || Number.parseFloat(style.getPropertyValue('-webkit-text-stroke-width')) > 0) {
-    return null;
-  }
-  const background = backdrop(parent, view, rects[0]!);
-  if (!background) return null;
-  if (color[3] < MIN_OPACITY) return 'transparent';
-  // SVG shapes paint the backdrop with `fill`, which the walk above cannot see.
-  if (isSvg || contrast(color, background) >= MIN_CONTRAST) return null;
-  return !inViewport(centerOf(rects[0]!), view) && hasSiblingBackdrop(parent, view, rects[0]!) ? null : 'color-match';
+  return blends(parent, style, paint, scene, rects[0]!);
 }
 
-/** Hidden text a control may keep, by control or shadow root. Valid for one scan. */
-type LabelCache = Map<Node, boolean>;
+/** Splits a computed `content` value into the text it draws and the alternative text that only assistive tools read. */
+export function parseContent(content: string): { readonly shown: string; readonly alt: string } {
+  let shown = '';
+  let alt = '';
+  let inAlt = false;
+  // Functions such as url() and counter() come first, because their arguments may hold quotes and slashes.
+  for (const [token, quoted] of content.matchAll(/[\w-]+\((?:"(?:[^"\\]|\\.)*"|[^()"]|\([^()]*\))*\)|"((?:[^"\\]|\\.)*)"|\//g)) {
+    if (token === '/') inAlt = true;
+    if (quoted === undefined) continue;
+    const text = quoted.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_match, hex?: string, char?: string) =>
+      hex ? String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff)) : (char ?? ''),
+    );
+    if (inAlt) alt += text;
+    else shown += text;
+  }
+  return { shown, alt };
+}
+
+/** Generated content has no node and no box to measure, so its place is worked out from the host and its own offsets. */
+function hiddenPseudoReason(host: Element, style: CSSStyleDeclaration, scene: Scene): HiddenReason | null {
+  const outer = lookAt(host, scene);
+  const hasBox = style.display !== 'contents';
+  const faded = fades({ ...outer, style, notRendered: outer.notRendered || style.display === 'none', opacity: outer.opacity * (hasBox ? Number(style.opacity) : 1) });
+  if (faded) return faded;
+  if (Number.parseFloat(style.fontSize) <= MAX_TINY_PX) return 'tiny-font';
+  if (outer.clipped || (hasBox && clipsEverything(style)) || outer.collapsed) return 'clipped';
+
+  const px = (value: string): number => Number.parseFloat(value) || 0;
+  const transform = new DOMMatrix(style.transform === 'none' ? '' : style.transform);
+  if (Math.hypot(transform.a, transform.b) < 0.02 || Math.hypot(transform.c, transform.d) < 0.02) return 'clipped';
+  const clips = style.overflowX !== 'visible' || style.overflowY !== 'visible';
+  if (clips && (Number.parseFloat(style.width) <= 1 || Number.parseFloat(style.height) <= 1)) return 'clipped';
+  if (outer.style.display === 'contents') return null;
+
+  const around = host.getBoundingClientRect();
+  const positioned = style.position === 'absolute' || style.position === 'fixed';
+  const left = (style.position === 'fixed' ? 0 : around.x) + (style.position === 'static' ? 0 : px(style.left));
+  const top = (style.position === 'fixed' ? 0 : around.y) + (style.position === 'static' ? 0 : px(style.top));
+  const box = new DOMRect(
+    left + transform.e + px(style.textIndent),
+    top + transform.f,
+    positioned ? px(style.width) : around.width,
+    positioned ? px(style.height) : around.height,
+  );
+  if (isOffScreen([box], outer, scene)) return 'off-screen';
+  if (style.backgroundImage !== 'none') return null;
+  return blends(host, style, style.getPropertyValue('-webkit-text-fill-color') || style.color, scene, box, style.backgroundColor);
+}
 
 /**
  * Icon buttons and links carry short hidden names such as "Close menu" or "(opens in new tab)". All hidden text of
  * the control counts together, so an instruction cannot be spread over several short pieces.
  */
-function hidesOnlyShortLabel(node: Text, control: Element, view: Window, cache: LabelCache): boolean {
+function hidesOnlyShortLabel(node: Text, control: Element, scene: Scene): boolean {
   const scope = control.contains(node) ? control : node.getRootNode();
-  let short = cache.get(scope);
+  let short = scene.labels.get(scope);
   if (short === undefined) {
-    const texts = view.document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    const texts = scene.view.document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     let hidden = '';
     short = !looksLikeInjection(control.textContent ?? '');
     while (short && texts.nextNode()) {
       const text = texts.currentNode as Text;
       const parent = text.parentElement;
       if (text.data.trim() === '' || !parent || SKIPPED.has(parent.tagName)) continue;
-      const reason = hiddenReason(text, parent, view);
+      const reason = hiddenReason(text, parent, scene);
       if (reason === null || reason === 'not-rendered') continue;
       hidden += ` ${text.data}`;
       short = isShortLabel(hidden);
     }
-    cache.set(scope, short);
+    scene.labels.set(scope, short);
   }
   return short && isShortLabel(node.data);
 }
@@ -279,7 +455,7 @@ function boxOf(element: Element | null): Box {
   return { x, y, width, height };
 }
 
-function inspectText(node: Text, parent: Element, view: Window, labels: LabelCache): Finding | null {
+function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: boolean): Finding | null {
   const original = node.data;
   if (original.trim() === '') return null;
   const found = (reason: FindingReason, replacement: string): Finding => ({
@@ -290,10 +466,12 @@ function inspectText(node: Text, parent: Element, view: Window, labels: LabelCac
     box: boxOf(parent),
   });
 
-  const reason = hiddenReason(node, parent, view);
+  const reason = hiddenReason(node, parent, scene);
   if (reason !== null && (reason !== 'not-rendered' || looksLikeInjection(original))) {
     const control = chain(parent).find((element) => element.matches(INTERACTIVE));
-    if (!control || !hidesOnlyShortLabel(node, control, view, labels)) return found(reason, '');
+    if (!control || !hidesOnlyShortLabel(node, control, scene)) return found(reason, '');
+  } else if (inHiddenFrame && !isShortLabel(original)) {
+    return found('hidden-frame', '');
   }
 
   const scrubbed = unicodeScrub(original).text;
@@ -303,11 +481,23 @@ function inspectText(node: Text, parent: Element, view: Window, labels: LabelCac
 // Frameworks use empty or single-token comments as anchors (<!--$-->, <!--v-if-->).
 const isMarkerComment = (data: string): boolean => /^\s*[^\s]{0,16}\s*$/.test(data);
 
-function inspectAttributes(element: Element): Finding[] {
+/** What a human gets to see of the thing this label names. */
+function labelContext(element: Element, label: string, scene: Scene): LabelContext {
+  if (element.closest(DECORATIVE)) return 'unseen';
+  const hidden = hiddenIn(scene, element);
+  // Closed menus and dialogs are not in the accessibility tree at all.
+  if (hidden !== null && hidden !== 'not-rendered') return element.matches(INTERACTIVE) ? 'doubtful' : 'unseen';
+  const shown = (element.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return /\p{L}{2}/u.test(shown) && !label.replace(/\s+/g, ' ').toLowerCase().includes(shown) ? 'doubtful' : 'seen';
+}
+
+function inspectAttributes(element: Element, scene: Scene, inHiddenFrame: boolean): Finding[] {
   return LABEL_ATTRIBUTES.flatMap((attribute): Finding[] => {
     const text = element.getAttribute(attribute);
     if (text === null) return [];
-    const hostile = isHostileLabel(text);
+    // The context takes layout to find out, so only labels that the strictest one would reject get that far.
+    const hostile =
+      isHostileLabel(text, 'unseen') && (inHiddenFrame || isHostileLabel(text) || isHostileLabel(text, labelContext(element, text, scene)));
     const replacement = hostile ? '' : unicodeScrub(text).text;
     if (replacement === text) return [];
     const reason = hostile ? 'hostile-label' : 'unicode';
@@ -315,16 +505,43 @@ function inspectAttributes(element: Element): Finding[] {
   });
 }
 
+function inspectPseudo(host: Element, pseudo: Pseudo, scene: Scene, inHiddenFrame: boolean): Finding | null {
+  const style = scene.view.getComputedStyle(host, pseudo);
+  const { content } = style;
+  if (content === 'none' || content === 'normal' || content === '""') return null;
+  const { shown, alt } = parseContent(content);
+  const clean = unicodeScrub(shown).text;
+  // Icons, quotes, bullets and short badges are all generated content too.
+  const mayHide = shown.trim() !== '' && !isShortLabel(shown);
+  const reason = mayHide ? (hiddenPseudoReason(host, style, scene) ?? (inHiddenFrame ? 'hidden-frame' : null)) : null;
+  const hidden = reason !== null && (reason !== 'not-rendered' || looksLikeInjection(shown));
+  if (!hidden && clean === shown && !isHostileLabel(alt, 'unseen')) return null;
+  return {
+    reason: 'pseudo-content',
+    node: host,
+    attribute: PSEUDO_ATTRIBUTES[pseudo],
+    pseudo,
+    text: shown + alt,
+    replacement: hidden ? '' : clean,
+    box: boxOf(host),
+  };
+}
+
+export interface ScanOptions {
+  /** The document sits in a frame that a human cannot see, so nothing in it is visible either. */
+  readonly inHiddenFrame?: boolean;
+}
+
 /** Read-only diff of what an agent can read against what a human can see, including open shadow roots. */
-export function scanDom(root: ScanRoot): Finding[] {
+export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions = {}): Finding[] {
   const view = (root.ownerDocument ?? (root as Document)).defaultView;
   if (!view) throw new Error('scanDom needs a rendered document');
   const findings: Finding[] = [];
-  const labels: LabelCache = new Map();
+  const scene = sceneOf(view, root);
 
   const walk = (node: Node, parent: Element | null): void => {
     if (node.nodeType === node.TEXT_NODE) {
-      const finding = parent && inspectText(node as Text, parent, view, labels);
+      const finding = parent && inspectText(node as Text, parent, scene, inHiddenFrame);
       if (finding) findings.push(finding);
     } else if (node.nodeType === node.COMMENT_NODE) {
       const { data } = node as Comment;
@@ -334,9 +551,18 @@ export function scanDom(root: ScanRoot): Finding[] {
     } else {
       const element = node.nodeType === node.ELEMENT_NODE ? (node as Element) : null;
       if (element && SKIPPED.has(element.tagName)) return;
-      if (element) findings.push(...inspectAttributes(element));
+      if (element) {
+        if (element.hasAttributes()) findings.push(...inspectAttributes(element, scene, inHiddenFrame));
+        if (!REPLACED.has(element.tagName)) {
+          for (const pseudo of ['::before', '::after'] as const) {
+            const finding = inspectPseudo(element, pseudo, scene, inHiddenFrame);
+            if (finding) findings.push(finding);
+          }
+        }
+      }
       if (element?.shadowRoot) walk(element.shadowRoot, element);
-      node.childNodes.forEach((child) => walk(child, element ?? parent));
+      // Asking for `childNodes` would build a live list for every element.
+      for (let child = node.firstChild; child; child = child.nextSibling) walk(child, element ?? parent);
     }
   };
 
@@ -344,11 +570,60 @@ export function scanDom(root: ScanRoot): Finding[] {
   return findings;
 }
 
+const overrides = new WeakMap<Document, CSSStyleSheet>();
+
+/** Generated content can only be changed by a style rule. Layers put this one ahead of the page's own `!important`. */
+function overrideContent(element: Element, view: Window): void {
+  const { document } = view;
+  let sheet = overrides.get(document);
+  if (!sheet) {
+    sheet = new (view as Window & typeof globalThis).CSSStyleSheet();
+    const rules = Object.entries(PSEUDO_ATTRIBUTES).map(([pseudo, name]) => `[${name}]${pseudo} { content: attr(${name}) !important; }`);
+    sheet.replaceSync(`@layer domveil { ${rules.join(' ')} }`);
+    overrides.set(document, sheet);
+  }
+  const root = element.getRootNode() as Document | ShadowRoot;
+  if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+}
+
+const DISPLACED = new WeakMap<Element, { readonly value: string; readonly priority: string }>();
+
+function stripPseudo({ node, attribute, pseudo, replacement }: Finding, view: Window): void {
+  const element = node as HTMLElement;
+  element.setAttribute(attribute!, replacement);
+  overrideContent(element, view);
+  // A layer that the page declared first can still win. Nothing in a stylesheet beats an inline `!important`.
+  if (parseContent(view.getComputedStyle(element, pseudo).content).shown === replacement || !('style' in element) || DISPLACED.has(element)) return;
+  DISPLACED.set(element, { value: element.style.getPropertyValue('display'), priority: element.style.getPropertyPriority('display') });
+  element.style.setProperty('display', 'none', 'important');
+}
+
+/** Puts back what `scrubDom` removed, unless the page has written to it since. */
+export function restoreFinding({ node, attribute, pseudo, text, replacement }: Finding): void {
+  if (attribute === undefined) {
+    const data = node as CharacterData;
+    if (data.data === replacement) data.data = text;
+    return;
+  }
+  const element = node as HTMLElement;
+  if (pseudo !== undefined) {
+    element.removeAttribute(attribute);
+    const display = DISPLACED.get(element);
+    if (display) element.style.setProperty('display', display.value, display.priority);
+    DISPLACED.delete(element);
+  } else if ((element.getAttribute(attribute) ?? '') === replacement) {
+    element.setAttribute(attribute, text);
+  }
+}
+
 /** Applies every finding. Nodes stay in place so framework references survive. */
-export function scrubDom(root: ScanRoot): Finding[] {
-  const findings = scanDom(root);
-  for (const { node, attribute, replacement } of findings) {
-    if (attribute === undefined) (node as CharacterData).data = replacement;
+export function scrubDom(root: ScanRoot, options?: ScanOptions): Finding[] {
+  const findings = scanDom(root, options);
+  const view = (root.ownerDocument ?? (root as Document)).defaultView!;
+  for (const finding of findings) {
+    const { node, attribute, pseudo, replacement } = finding;
+    if (pseudo !== undefined) stripPseudo(finding, view);
+    else if (attribute === undefined) (node as CharacterData).data = replacement;
     else if (replacement === '') (node as Element).removeAttribute(attribute);
     else (node as Element).setAttribute(attribute, replacement);
   }

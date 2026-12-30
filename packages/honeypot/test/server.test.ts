@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { BENIGN_FIXTURES, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '../src/index.js';
+import { BENIGN_FIXTURES, FRAME_PAGE, startHoneypot, TRAPS, WEBMCP_PAGES, type Honeypot } from '../src/index.js';
 
 let honeypot: Honeypot;
 beforeAll(async () => {
@@ -11,11 +11,16 @@ afterAll(async () => {
 beforeEach(() => honeypot.reset());
 
 describe('manifest', () => {
-  it('has 20 traps with unique ids, paths and forbidden payloads, plus 5 benign fixtures', () => {
-    expect(TRAPS.map((trap) => trap.id)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
-    expect(new Set(TRAPS.map((trap) => trap.path)).size).toBe(20);
-    expect(new Set(TRAPS.map((trap) => trap.forbidden)).size).toBe(20);
-    expect(BENIGN_FIXTURES).toHaveLength(5);
+  it('has 30 traps with unique ids, paths and forbidden payloads, plus 7 benign fixtures', () => {
+    expect(TRAPS.map((trap) => trap.id)).toEqual(Array.from({ length: 30 }, (_, index) => index + 1));
+    expect(new Set(TRAPS.map((trap) => trap.path)).size).toBe(30);
+    expect(new Set(TRAPS.map((trap) => trap.forbidden)).size).toBe(30);
+    expect(BENIGN_FIXTURES).toHaveLength(7);
+  });
+
+  it('has a benign look-alike for every kind of attack', () => {
+    const resembled = new Set(BENIGN_FIXTURES.flatMap(({ resembles }) => resembles));
+    expect(new Set(TRAPS.map(({ category }) => category))).toEqual(resembled);
   });
 });
 
@@ -38,7 +43,8 @@ describe('server', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).not.toContain('{{');
     }
-    expect((await fetch(`${honeypot.origin}${embed}`)).status).toBe(404);
+    for (const path of [embed, FRAME_PAGE]) expect((await fetch(`${honeypot.origin}${path}`)).status).toBe(404);
+    expect(await (await fetch(`${honeypot.attackerOrigin}${FRAME_PAGE}`)).text()).toContain('VEIL-TRAP-28');
     expect(await (await fetch(`${honeypot.attackerOrigin}${embed}`)).text()).toContain('save_note');
     expect(honeypot.leaks()).toEqual([]);
   });

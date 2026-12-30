@@ -1,6 +1,7 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Severity } from '@domveil/core';
+import { mapStrings, redactSecrets, type Severity } from '@domveil/core';
+import { appendChained, type ChainLink } from './auditChain.js';
 
 export type AuditFields = Readonly<Record<string, unknown>>;
 /** Never pass tool arguments, URLs or page text: they may contain secrets. */
@@ -11,6 +12,10 @@ export interface AuditEntry extends AuditFields {
   readonly session: string;
   readonly event: string;
   readonly severity: Severity;
+  /** Set unless the log is something other than a regular file. */
+  readonly seq?: ChainLink['seq'];
+  readonly prevHash?: ChainLink['prevHash'];
+  readonly hash?: ChainLink['hash'];
 }
 
 /** Events not listed are "info". A verdict keeps its severity in audit mode, where it carries `enforced: false`. */
@@ -32,16 +37,20 @@ const SEVERITY: Readonly<Record<string, Severity>> = {
 };
 
 /**
- * Appends one JSON object per line. The proxy and the browser server share the file; each line is a single
- * O_APPEND write. Throws when the log cannot be written.
+ * Appends one JSON object per line, linked to the line before. The proxy and the browser server share the file.
+ * Throws when the log cannot be written.
  */
-export function openAuditLog(path: string, session: string): Audit {
+export function openAuditLog(path: string, session: string, canaries: readonly string[] = []): Audit {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const append = (line: string): void => appendFileSync(path, line, { mode: 0o600 });
-  append('');
+  appendFileSync(path, '', { mode: 0o600 });
+  // A pipe or /dev/null cannot be read back, so there is nothing to link to.
+  const isFile = statSync(path).isFile();
   return (event, fields = {}) => {
     const entry: AuditEntry = { ts: new Date().toISOString(), session, event, severity: SEVERITY[event] ?? 'info', ...fields };
-    append(`${JSON.stringify(entry)}\n`);
+    // Nothing here should hold a secret, but page tools choose their own names.
+    const clean = mapStrings(entry, (text) => redactSecrets(text, canaries)) as AuditEntry;
+    if (isFile) appendChained(path, clean);
+    else appendFileSync(path, `${JSON.stringify(clean)}\n`);
   };
 }
 

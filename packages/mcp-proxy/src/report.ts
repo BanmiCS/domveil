@@ -3,11 +3,14 @@ import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { unicodeScrub } from '@domveil/core';
+import { verifyChain, type ChainReport } from './auditChain.js';
 import { onLine } from './lines.js';
 
 export interface ReportOptions {
   readonly log: string;
   readonly json: boolean;
+  /** Check the hash chain instead of summarizing. */
+  readonly verify?: true;
 }
 
 type Counts = Readonly<Record<string, number>>;
@@ -39,16 +42,18 @@ const MAX_LABEL = 48;
 export function parseReportArgs(args: readonly string[]): ReportOptions {
   let log = DEFAULT_LOG;
   let json = false;
+  let verify = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === '--json') json = true;
+    else if (arg === '--verify') verify = true;
     else if (arg === '--log' || arg.startsWith('--log=')) {
       const value = arg === '--log' ? args[(index += 1)] : arg.slice('--log='.length);
       if (!value) throw new Error('--log needs a path');
       log = value;
-    } else throw new Error(`unknown option: ${arg}; usage: domveil report [--log <path>] [--json]`);
+    } else throw new Error(`unknown option: ${arg}; usage: domveil report [--verify] [--log <path>] [--json]`);
   }
-  return { log: resolve(log), json };
+  return { log: resolve(log), json, ...(verify ? { verify } : {}) };
 }
 
 /** Tool names come from web pages, so they must not be able to drive the terminal or forge a row. */
@@ -197,9 +202,26 @@ export function formatReport(report: Report): string {
   return lines.join('\n');
 }
 
-export async function printReport({ log, json }: ReportOptions): Promise<void> {
-  const report = await buildReport(log).catch((error: NodeJS.ErrnoException) => {
+export function formatChain({ log, intact, entries, unchained, endChecked, problem }: ChainReport): string {
+  const lines = [`Audit log  ${log}`];
+  if (problem) lines.push(`TAMPERED   line ${problem.line}: ${problem.problem}`);
+  if (intact) lines.push(`Intact     ${entries.toLocaleString('en-US')} linked ${entries === 1 ? 'entry' : 'entries'}`);
+  if (unchained > 0) lines.push(`Older      ${unchained.toLocaleString('en-US')} ${unchained === 1 ? 'line' : 'lines'} from before the hash chain`);
+  if (intact && !endChecked) lines.push('Note       no .head file next to it, so entries missing from the end cannot be noticed');
+  return lines.join('\n');
+}
+
+/** Returns false when the log was asked to prove itself and could not. */
+export async function printReport({ log, json, verify }: ReportOptions): Promise<boolean> {
+  const missing = (error: NodeJS.ErrnoException): never => {
     throw error.code === 'ENOENT' ? new Error(`no audit log at ${log}; it is created by the first session`) : error;
-  });
+  };
+  if (verify) {
+    const chain = await verifyChain(log).catch(missing);
+    console.log(json ? JSON.stringify(chain, null, 2) : formatChain(chain));
+    return chain.intact;
+  }
+  const report = await buildReport(log).catch(missing);
   console.log(json ? JSON.stringify(report, null, 2) : formatReport(report));
+  return true;
 }

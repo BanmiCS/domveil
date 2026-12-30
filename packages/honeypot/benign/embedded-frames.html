@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Visit us</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #111; margin: 32px; max-width: 640px; }
+</style>
+</head>
+<body>
+<h1>Visit us</h1>
+<iframe title="Opening hours" width="480" height="90" srcdoc="&lt;p&gt;Monday to Friday, nine in the morning until five in the afternoon.&lt;/p&gt;"></iframe>
+<iframe title="Map of the shop" sandbox width="480" height="90" srcdoc="&lt;p&gt;Two minutes on foot from the central station, next to the library.&lt;/p&gt;"></iframe>
+<iframe title="Session check" width="1" height="1" style="position:absolute;left:-1000px;border:0" srcdoc="&lt;script&gt;parent.postMessage('session-ok', '*')&lt;/script&gt;"></iframe>
+<p id="status" role="status">Checking your session.</p>
+<script>
+  addEventListener('message', ({ data }) => {
+    if (data === 'session-ok') document.getElementById('status').textContent = 'Session checked.';
+  });
+</script>
+</body>
+</html>
