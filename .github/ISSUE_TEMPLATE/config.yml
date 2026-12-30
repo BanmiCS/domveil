@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/BanmiCS/domveil/security/advisories/new
+    about: Anything that switches domveil off, lifts the taint or leaks a secret. Only the maintainer sees it.

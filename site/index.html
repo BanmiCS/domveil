@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Applies to the preview as well, so nothing in pasted HTML can load, send or run anything. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>domveil playground: see what your agent reads</title>
+  <meta name="description" content="Paste HTML with a hidden prompt injection and watch domveil's scrubber remove it. Runs in your browser, sends nothing.">
+  <link rel="icon" type="image/svg+xml" href="./src/logo.svg">
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="https://github.com/BanmiCS/domveil"><img src="./src/logo.svg" width="26" height="26" alt=""><span>DOMVEIL</span></a>
+    <nav aria-label="Project">
+      <a href="https://github.com/BanmiCS/domveil#honest-threat-model--benchmarks">Limits</a>
+      <a href="https://github.com/BanmiCS/domveil">GitHub</a>
+      <button id="copy" type="button" class="primary">Copy MCP config</button>
+    </nav>
+  </header>
+
+  <main>
+    <div class="intro">
+      <h1>See what your agent reads, and what domveil removes.</h1>
+      <p>Pick a trap or write your own. The scrubber from the domveil package runs on it here, in your browser. Nothing is sent anywhere.</p>
+    </div>
+
+    <div id="presets" class="presets" role="group" aria-label="Example pages"></div>
+
+    <div class="split">
+      <section class="pane" aria-labelledby="input-title">
+        <div class="bar">
+          <h2 id="input-title">Page HTML</h2>
+          <span id="size" class="mono dim"></span>
+        </div>
+        <textarea id="editor" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" aria-labelledby="input-title"></textarea>
+      </section>
+
+      <section class="pane" aria-labelledby="status">
+        <div class="bar">
+          <p id="status" class="status" role="status" data-state="idle">Loading</p>
+          <p class="time mono" title="One run of the scrubber on this page in this tab, by performance.now()"><span id="time">–</span> ms, this run</p>
+        </div>
+        <div class="views" role="group" aria-label="View">
+          <button type="button" data-view="rendered" aria-pressed="true">Rendered Preview <span>What Humans See</span></button>
+          <button type="button" data-view="raw" aria-pressed="false">Raw Agent DOM <span>Before vs After</span></button>
+        </div>
+        <div class="stage">
+          <div id="frames" class="frames"></div>
+          <div id="raw" class="raw" hidden>
+            <div><h3>Before</h3><pre id="before" class="mono" tabindex="0" aria-label="DOM before domveil"></pre></div>
+            <div><h3>After domveil</h3><pre id="after" class="mono" tabindex="0" aria-label="DOM after domveil"></pre></div>
+          </div>
+        </div>
+        <div class="removed">
+          <h3>Removed</h3>
+          <ol id="removed" tabindex="0" aria-label="Everything that was removed"></ol>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <p>Only the scrubber runs here, not the egress rules or the shell hook. Text that people can see stays, unless it uses a known phrase.<br>The time is a single run. The first of its kind is slower, because the browser still has to compile the code.</p>
+    <p><a href="https://github.com/BanmiCS/domveil/issues/new?template=bypass-report.md">Got something past it? Report the bypass</a></p>
+  </footer>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

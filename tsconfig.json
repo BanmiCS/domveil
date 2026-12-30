@@ -7,5 +7,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["*.config.ts", "tests/**/*.ts", "scripts/**/*.ts"]
+  "include": ["*.config.ts", "tests/**/*.ts", "scripts/**/*.ts", "site/**/*.ts"]
 }

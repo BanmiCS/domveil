@@ -1,26 +1,28 @@
 # Release checklist (human-gated)
 
-Nothing here is automated. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
+`scripts/release-v1.0.0.sh` does sections 1 and 2 and the GitHub release: a dry run by default, the real thing with `--execute`, which only a person may start. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
 
-State on 2026-12-31: the repository is public, and `domveil` 0.1.0 to 0.3.0 are on npm. **The 0.3.0 there was published on 2026-12-30 at 02:24 UTC, before T13 to T20.** This branch is 1.0.0. Until it is published, `npx -y domveil`, which `domveil protect` writes into client settings, fetches the old one without pins, `http`, `hook`, `egress`, presets and the library. The other packages stay `private: true`.
+State on 2026-12-31: the repository is public, and `domveil` 0.1.0 to 0.3.0 are on npm. **The 0.3.0 there was published on 2026-12-30 at 02:24 UTC, before T13 to T21.** This branch is 1.0.0. Until it is published, `npx -y domveil`, which `domveil protect` writes into client settings, fetches the old one without pins, `http`, `hook`, `egress`, presets and the library. The other packages stay `private: true`.
 
 ## 0. Decide first
 
 - [x] **Version.** All five `package.json` files and the extension's manifest say 1.0.0. `npm view domveil versions` shows what is taken.
-- [ ] Turn on private vulnerability reporting in the settings of the GitHub repository. `SECURITY.md` sends people there, and to an answer within 7 days: change that if you cannot keep it.
+- [x] Private vulnerability reporting is on (checked on 2026-12-31). `SECURITY.md` sends people there, and to an answer within 7 days: change that if you cannot keep it.
 - [ ] Confirm the name "Domveil" is usable for the store and launch.
 - [ ] Confirm the name in `LICENSE` (copied to `packages/mcp-proxy/LICENSE`, and a test keeps them equal).
 
 ## 1. Pre-flight (every release)
 
+- [ ] `bash scripts/release-v1.0.0.sh --dry-run` passes and lists no blocker. It covers the lines below up to the benchmark.
 - [ ] Clean tree on `main`: `git status --porcelain` prints nothing.
 - [ ] `pnpm install --frozen-lockfile`
 - [ ] `pnpm -r typecheck && pnpm typecheck`
 - [ ] `pnpm test`
-- [ ] `gitleaks detect --source . --redact` (full history)
+- [ ] `pnpm sec-audit`: gitleaks over the full history, trivy, semgrep
 - [ ] `pnpm bench`, then update the README benchmark tables and their date.
-- [ ] **GATE:** create the public GitHub repo, review what the history exposes (author email, `docs/plans/`, `scripts/autopilot.sh`, `CLAUDE.md`, `TASKS.md`), then push.
-- [ ] CI is green on GitHub. It has never run there.
+- [ ] From 3 January 2027 on: remove `minimumReleaseAgeExclude` from `pnpm-workspace.yaml`.
+- [ ] **GATE:** the repository is public already. Review what this branch adds to its history (author email, `docs/plans/`, `scripts/autopilot.sh`, `CLAUDE.md`, `TASKS.md`), then push.
+- [ ] CI is green on GitHub. It was for `main` at T13; nothing since has run there. The script waits for it before it publishes.
 
 ## 2. npm
 

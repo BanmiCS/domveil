@@ -4,13 +4,15 @@
 
 Report it privately at <https://github.com/BanmiCS/domveil/security/advisories/new>. Please do not open a public issue for something that can be used against people today.
 
+**What may be public**: a text, a page or a command that a rule fails to notice, and nothing more. The README says that such gaps exist, and [reports of them](https://github.com/BanmiCS/domveil/issues/new?template=bypass-report.md) are welcome in the open. **What has to be private**: anything that switches domveil off or stops the scrubber for a whole page, lifts the taint, changes the policy or the audit log, reaches a proxy from outside, or gets a secret out. If in doubt, private.
+
 Say which version, which part (proxy, `cdp`, `http`, `hook`, `egress`, library or extension), what an attacker controls, and what happens. A page or a command that reproduces it is worth more than a long text. Leave real credentials and other people's data out.
 
 What to expect: this is maintained by one person. You should have an answer within 7 days; if not, ask again in a public issue *without* the details. A confirmed bypass gets a regression test, a fix, and a line in the release notes with your name if you want it there. There is no bounty.
 
 Only the latest release is supported.
 
-**In scope**: anything that gets hidden instructions past the scrubber, data past the egress rules or credentials past the scan although the [threat model](README.md#threat-model) says it is stopped; anything that lifts the taint, changes the policy or rewrites the audit log unnoticed from a web page, a tool result, an MCP server or a cloned repository; a proxy that can be reached from another machine or from a web page; secrets in a log, a webhook or an error message.
+**In scope**, on either way: anything that gets hidden instructions past the scrubber, data past the egress rules or credentials past the scan although the [threat model](README.md#threat-model) says it is stopped; anything that lifts the taint, changes the policy or rewrites the audit log unnoticed from a web page, a tool result, an MCP server or a cloned repository; a proxy that can be reached from another machine or from a web page; secrets in a log, a webhook or an error message.
 
 **Not a vulnerability**: what the tables below already say is not stopped. If you know a way to stop it by a fixed rule and without breaking ordinary work, open an issue.
 

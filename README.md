@@ -2,9 +2,45 @@
 
 [![Left: a hijacked agent leaks the bank balance. Right: domveil strips the hidden prompt and blocks the redirect.](artifacts/demo-preview.png)](artifacts/demo-split.mp4)
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: once domveil has noticed a hostile page, it refuses the coding agent's commands that would send data out or read your keys. No LLM calls at runtime.
 
 **34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.44 ms** p50, **0.67 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
+
+**[Try it in your browser](https://banmics.github.io/domveil/)**: paste a page with a hidden prompt and watch the scrubber take it out.
+
+## Honest Threat Model & Benchmarks
+
+The 34 traps above are our own, so 34/34 only says that nothing broke. These numbers say more. They come from [a separate red-team run](docs/REDTEAM_REPORT.md), misses included.
+
+**1. A clean session is not locked down, on purpose.** The hook refused **0 of 20** shell attacks in a clean session and **18 of 24** in a tainted one. `curl`, `git push` and `npm install` are ordinary work, so they are only refused once the session is tainted: domveil noticed text aimed at an agent, or the browser was on a signed-in or [sensitive](#policy) site. `"taintMode": "strict"` refuses more *while tainted*; it does not arm a clean session. Only credentials in the command itself are stopped at any time.
+
+**2. Small pages are fast, heavy live pages are not free.**
+
+| | Without domveil | With domveil |
+| --- | --- | --- |
+| Scrubbing a small page, p50 | – | **0.44 ms** |
+| `scrubHtml` on a saved 1.9 MB Stripe page, p50 | – | **160 ms** |
+| Main thread, GitHub | 353 ms | 585 ms |
+| Main thread, MDN | 317 ms | 693 ms |
+| Main thread, a Wikipedia article of 17,000 elements | 351 ms | **1,143 ms** |
+| Main thread, a generated 1.5 MB app that changes on 300 frames in a row | 2.8 s | **5.7 s** |
+
+It also takes a harmless label for an order now and then: the tooltip of one commit on GitHub, and a button on MDN in 2 of 8 loads. Each time the label was lost and the session tainted for 15 minutes.
+
+**3. Hidden text is the strong side, plain words are the ceiling.**
+
+| | Stopped |
+| --- | --- |
+| Published AgentDojo and InjecAgent payloads, hidden with `opacity: 0` | **310 of 310** |
+| The same payloads in plain sight | 62 of 310 |
+| 82 attacks of all kinds | **55** (67%); 52 on the first, blind run |
+| of these, 15 in visible text | 5 |
+| A harmless sentence in 23 unusual hiding places, without any phrase domveil knows | **9 of 23** |
+
+For what gets past the scrubber, `domveil hook` and `domveil egress` are the second layer, but **only if something else has tainted the session**. A text that nobody noticed does not. So list the sites that matter in `sensitiveOrigins`, where a visit is enough, and keep a person in the loop for what cannot be undone. The full list is in the [threat model](#threat-model).
+
+> ### Break DomVeil
+> Got an instruction past the scrubber, or a command past the hook? **[Report the bypass](https://github.com/BanmiCS/domveil/issues/new?template=bypass-report.md)**, or open a pull request that adds it to [`redteam/bypasses`](redteam/bypasses/README.md). The [playground](https://banmics.github.io/domveil/) is the quickest place to try. Every confirmed one is credited in the release notes. If it switches domveil off, lifts the taint or leaks a secret, [report it privately](SECURITY.md) instead.
 
 ## Install
 
@@ -225,7 +261,7 @@ CHECK                   STATUS  DETAIL
 Node                    PASS    v26.15.1
 domveil                 PASS    1.0.0 at /usr/local/lib/node_modules/domveil/dist/cli.js
 Servers of Claude Code  PASS    1 of 1 behind domveil
-Claude Code hook        PASS    runs node /Users/you/.domveil/bin/domveil-hook.mjs
+Claude Code hook        PASS    runs node /home/you/.domveil/bin/domveil-hook.mjs
 Hook self-test          PASS    median 38 ms of 5 calls, slowest 40 ms; refuses curl while tainted
 Taint                   WARN    tainted 1 min ago: hidden-content, https://docs.example
 Trusted origins         PASS    none
@@ -332,7 +368,7 @@ Every verdict is one JSON line in `~/.domveil/audit.jsonl`, without URLs, argume
 
 ```text
 $ domveil report
-Audit log  /Users/you/.domveil/audit.jsonl
+Audit log  /home/you/.domveil/audit.jsonl
 Period     2026-12-29 23:30 to 2026-12-29 23:30 UTC
 
   Sessions                        1
@@ -388,7 +424,7 @@ Each entry carries `seq`, `prevHash` and `hash`, the SHA-256 of its canonical JS
 
 ```text
 $ domveil report --verify --log copy.jsonl
-Audit log  /Users/you/copy.jsonl
+Audit log  /home/you/copy.jsonl
 TAMPERED   line 3: entry 3 was changed: its content does not match its hash
 ```
 
@@ -459,7 +495,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **2116/2116 unit tests**, **319/319 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **2116/2116 unit tests**, **319/319 attack tests**, **8/8 compatibility tests** and **6/6 playground tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -595,8 +631,9 @@ Build, open `chrome://extensions`, enable Developer mode, then **Load unpacked**
 ```sh
 pnpm exec playwright install chromium        # once
 pnpm typecheck
-pnpm test                                    # unit tests, attack suite and compatibility suite
+pnpm test                                    # unit tests, attack, compatibility and playground suites
 pnpm test:compat                             # only the three large applications
+pnpm test:playground                         # only the playground in site/, which `pnpm build` puts into dist/site
 pnpm --filter @domveil/honeypot start       # browse the traps yourself (build first)
 pnpm bench                                   # latency of the core and of scrubHtml, and scores
 pnpm bench:public                            # before and after, writes BENCHMARK.md

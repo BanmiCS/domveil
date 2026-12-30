@@ -9,15 +9,18 @@
     "node": ">=20.19.0"
   },
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "pnpm -r build && pnpm build:site",
+    "build:site": "node site/build.mjs",
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.json",
-    "test": "pnpm test:unit && pnpm test:attacks && pnpm test:compat",
+    "test": "pnpm test:unit && pnpm test:attacks && pnpm test:compat && pnpm test:playground",
     "test:unit": "vitest run",
     "test:attacks": "pnpm build && playwright test",
     "test:compat": "pnpm build && playwright test --config=playwright.compat.config.ts",
+    "test:playground": "pnpm build && playwright test --config=playwright.playground.config.ts",
     "demo": "pnpm build && node scripts/record-demo.ts",
     "bench": "pnpm build && node scripts/bench.ts && node scripts/bench-html.ts",
     "bench:public": "pnpm build && node scripts/bench-public.ts",
+    "sec-audit": "bash scripts/sec-audit.sh",
     "icons": "node scripts/make-icons.ts"
   },
   "devDependencies": {
