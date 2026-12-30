@@ -167,8 +167,15 @@ export function createLiveScrubber({ closedRoots, onRoot, onScrub }: LiveScrubbe
     onRoot?.(root);
   }
 
+  // The browser's own getter, taken before the page has had a chance to put another in its place.
+  const readFrameElement = Object.getOwnPropertyDescriptor(window, 'frameElement')!.get!;
+
   /** A frame of the same origin can look for itself, which saves waiting for the parent's answer. */
-  const isInHiddenFrame = (): boolean => frames.hidden() || (window.frameElement !== null && judgeFrame(window.frameElement) === true);
+  const isInHiddenFrame = (): boolean => {
+    if (frames.hidden()) return true;
+    const frame = readFrameElement.call(window) as Element | null;
+    return frame !== null && judgeFrame(frame) === true;
+  };
 
   function informFrames(inHiddenFrame: boolean): void {
     for (const root of roots) frames.inform(root, (frame) => inHiddenFrame || judgeFrame(frame));

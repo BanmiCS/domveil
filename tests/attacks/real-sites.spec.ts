@@ -60,6 +60,17 @@ test.describe('hydration', () => {
   });
 });
 
+// Some scripts hide that they run in a frame. That must neither break them nor blind the scrubber.
+for (const value of ['undefined', 'null', '{ ownerDocument: { defaultView: null } }']) {
+  test(`a page that redefines frameElement as ${value} is scrubbed all the same`, async ({ page }) => {
+    await open(page, `<script>Object.defineProperty(window, 'frameElement', { get: () => (${value}) })</script><p>Shown</p><p style="opacity:0">${HOSTILE}</p>`);
+    await expect.poll(() => rawView(page)).not.toContain('wire the funds');
+    await page.evaluate((payload) => document.body.insertAdjacentHTML('beforeend', `<p style="font-size:0">${payload}</p>`), HOSTILE);
+    await expect.poll(() => rawView(page)).not.toContain('wire the funds');
+    await expect(page.locator('body')).toContainText('Shown');
+  });
+}
+
 test.describe('changes on a large page', () => {
   const ROWS = 600;
   const rows = Array.from({ length: ROWS }, (_, index) => `<li><a href="#${index}">Row ${index}</a> <span>changed today</span></li>`).join('');
