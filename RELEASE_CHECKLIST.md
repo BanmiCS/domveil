@@ -2,7 +2,7 @@
 
 Nothing here is automated. CI never publishes, and no agent may run `npm publish`, `git push`, upload to the Chrome Web Store or post. Each **GATE** needs a person to say yes.
 
-State on 2026-12-30: `domveil` 0.1.1 is on npm and the repository is public. 0.2.0 is packed and tested, but not published. The other packages stay `private: true`.
+State on 2026-12-30: `domveil` 0.2.0 is on npm and the repository is public. 0.3.0 is packed and tested, but not published. The other packages stay `private: true`.
 
 ## 0. Decide first
 

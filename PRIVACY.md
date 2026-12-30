@@ -1,0 +1,38 @@
+# Privacy Policy — domveil
+
+**Effective Date:** December 30, 2026  
+**Repository:** https://github.com/ab4nmi/domveil  
+**License:** MIT
+
+## Summary
+
+**domveil collects, transmits, sells, and shares zero user data.** All DOM inspection, hidden-text stripping, and tainted-origin tracking run 100% locally inside your Chrome browser with no network calls, no analytics, and no remote servers.
+
+## What domveil Processes Locally
+
+To protect AI browser agents and users from hidden prompt injections, the domveil Chrome extension processes the following data **strictly in memory or in local Chrome storage on your device**:
+
+1. **Page DOM Content (In-Memory Only):**
+   - At `document_start` across `http://` and `https://` frames, domveil inspects computed visibility styles, Shadow DOM roots, ARIA attributes, HTML comments, and invisible Unicode characters to strip hidden prompt-injection payloads.
+   - Stripped text is discarded immediately in memory. Only aggregated per-frame category counts (e.g., `Zero-size font: 1`) and scan duration in milliseconds are passed to the extension's background service worker to update the toolbar badge and popup.
+2. **Cookie Metadata Flag (`httpOnly` Only):**
+   - domveil calls `chrome.cookies.getAll({ url })` solely to check whether the visited origin has at least one cookie with `httpOnly === true`, indicating an authenticated ("tainted") session.
+   - domveil **never reads, inspects, logs, stores, or transmits cookie names or cookie values**.
+3. **Local Browser Storage (`chrome.storage.local` and `chrome.storage.session`):**
+   - `chrome.storage.local` stores only your per-origin on/off toggle (`Protect this site`).
+   - `chrome.storage.session` stores transient per-tab threat category counts, scan latency, and the list of tainted origin hostnames for the current browser session. Session data is automatically cleared when tabs close or Chrome exits.
+
+## What domveil Does NOT Do
+
+- **No outbound network requests:** The extension contains no telemetry, crash reporting, analytics, ad SDKs, or remote API calls.
+- **No LLM / AI cloud calls:** All detection is deterministic and runs locally in bundled JavaScript.
+- **No browsing history collection:** Visited URLs, page text, and stripped payloads are never persisted to disk or sent off-device.
+- **No third-party data sharing:** Because no data is collected, none can ever be sold, shared, or transferred.
+
+## Verification & Open Source
+
+domveil is MIT-licensed open-source software. Anyone can inspect the complete extension source code (`packages/extension` and `packages/core`) at https://github.com/ab4nmi/domveil.
+
+## Contact
+
+For privacy or security questions, open an issue on the project repository: https://github.com/ab4nmi/domveil/issues.

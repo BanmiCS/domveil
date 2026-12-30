@@ -1,6 +1,6 @@
 {
   "name": "@domveil/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Deterministic perception-firewall and egress-taint engine (zero runtime LLM calls).",
   "license": "MIT",

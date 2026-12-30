@@ -216,7 +216,7 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 30/30 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 24/24 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 14.0 to 16.9 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 11.6 to 14.3 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
