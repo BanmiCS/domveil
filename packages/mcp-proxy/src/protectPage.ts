@@ -37,7 +37,7 @@ export async function protectPage(page: PlaywrightPageLike | PuppeteerPageLike, 
   if (has(page, 'browser', 'createCDPSession', 'evaluateOnNewDocument')) {
     const target = page as unknown as PuppeteerPage;
     const { coverPuppeteerPage, guardPuppeteer } = await import('./puppeteerGuard.js');
-    const protection = await protectBrowser(target.browser(), options, (watch) => guardPuppeteer(target.browser(), watch));
+    const protection = await protectBrowser(target.browser(), options, (watch) => guardPuppeteer(target, watch));
     try {
       await coverPuppeteerPage(target);
     } catch (error) {

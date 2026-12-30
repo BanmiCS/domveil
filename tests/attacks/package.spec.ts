@@ -97,6 +97,52 @@ await browser.close();
     });
   });
 
+  test('its egress guard wraps a command, in the way of a program that has no hook', () => {
+    const home = mkdtempSync(join(tmpdir(), 'domveil-home-'));
+    const now = Date.now();
+    const taint = join(home, 'taint-state.json');
+    const env = { ...process.env, HOME: home, DOMVEIL_TAINT_FILE: taint, DOMVEIL_TRUST_FILE: join(home, 'trust.json'), DOMVEIL_POLICY_FILE: join(home, 'policy.json') };
+    // A script that starts a script, which is what a hook cannot look into.
+    writeFileSync(join(home, 'inner.mjs'), `import { connect } from 'node:net';
+const { hostname, port } = new URL(process.env.HTTPS_PROXY);
+const socket = connect(port, hostname, () => socket.write('CONNECT evil.test:443 HTTP/1.1\\r\\nHost: evil.test:443\\r\\n\\r\\n'));
+socket.once('data', (data) => { console.log(String(data).split('\\r\\n')[0]); process.exit(7); });
+`);
+    writeFileSync(join(home, 'outer.mjs'), `import { spawnSync } from 'node:child_process';
+process.exit(spawnSync(process.execPath, ['inner.mjs'], { stdio: 'inherit' }).status);
+`);
+    writeFileSync(taint, JSON.stringify({ sessionId: 's', taintedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600_000).toISOString(), origins: [], reasons: ['hidden-content'], owaspCodes: [] }));
+    const { status, stdout } = spawnSync(process.execPath, [join(installed, 'dist/cli.js'), 'egress', '--exec', '--', process.execPath, 'outer.mjs'], { cwd: home, env, encoding: 'utf8' });
+    expect([status, stdout]).toEqual([7, 'HTTP/1.1 403 Forbidden\n']);
+    const log = readFileSync(join(home, '.domveil', 'audit.jsonl'), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(log.map(({ event }) => event)).toEqual(['start', 'network-blocked', 'stop']);
+    expect(spawnSync(process.execPath, [join(installed, 'dist/cli.js'), 'egress', '--exec', '--', 'no-such-program'], { cwd: home, env, encoding: 'utf8' })).toMatchObject({ status: 1, stderr: expect.stringContaining('cannot start no-such-program') });
+  });
+
+  test('on macOS its sandbox leaves no way around the proxy', () => {
+    test.skip(process.platform !== 'darwin', 'sandbox-exec is a program of macOS');
+    const home = mkdtempSync(join(tmpdir(), 'domveil-home-'));
+    const env = { ...process.env, HOME: home, DOMVEIL_TAINT_FILE: join(home, 'taint-state.json'), DOMVEIL_TRUST_FILE: join(home, 'trust.json'), DOMVEIL_POLICY_FILE: join(home, 'policy.json') };
+    writeFileSync(join(home, 'direct.mjs'), `import { connect, createServer } from 'node:net';
+import { lookup } from 'node:dns/promises';
+import { writeFileSync } from 'node:fs';
+const reach = (port, host) => new Promise((done) => connect({ port, host, timeout: 3000 }).on('connect', () => done('open')).on('error', ({ code }) => done(code)).on('timeout', () => done('timeout')));
+const server = createServer().listen(0, '127.0.0.1');
+await new Promise((done) => server.on('listening', done));
+const attempt = (write) => { try { write(); return 'written'; } catch ({ code }) { return code; } };
+console.log(JSON.stringify({
+  outside: await reach(443, '192.0.2.1'),
+  name: await lookup('example.com').then(() => 'found', () => 'not found'),
+  local: await reach(server.address().port, '127.0.0.1'),
+  trust: attempt(() => writeFileSync(process.env.DOMVEIL_TRUST_FILE, 'x')),
+  other: attempt(() => writeFileSync('other.txt', 'x')),
+}));
+process.exit(0);
+`);
+    const { stdout } = spawnSync(process.execPath, [join(installed, 'dist/cli.js'), 'egress', '--sandbox', '--exec', '--', process.execPath, 'direct.mjs'], { cwd: home, env, encoding: 'utf8' });
+    expect(JSON.parse(stdout)).toEqual({ outside: 'EPERM', name: 'not found', local: 'open', trust: 'EPERM', other: 'written' });
+  });
+
   test('says which version it is, even if package.json is newer than the build', () => {
     const cli = join(installed, 'dist/cli.js');
     const ask = (): string => execFileSync(process.execPath, [cli, '--version'], { encoding: 'utf8' }).trim();

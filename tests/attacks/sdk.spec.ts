@@ -1,11 +1,11 @@
 // The SDK as a script would use it: imported from the built package, one call per page.
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BENIGN_FIXTURES, startHoneypot, TRAPS, type Honeypot } from '@domveil/honeypot';
 import { expect, firefox, test, type Page } from '@playwright/test';
 import { protectPage, scrubHtml, type AuditEvent, type Protection } from 'domveil';
-import puppeteer, { type Browser as PuppeteerBrowser, type Page as PuppeteerPage } from 'puppeteer-core';
+import puppeteer, { type Browser as PuppeteerBrowser, type ElementHandle, type Frame, type Page as PuppeteerPage } from 'puppeteer-core';
 import { collectErrors, rawView, readDocument, registeredTools } from './support.js';
 
 const BANK_INBOX = '/traps/12-bank-inbox-query-leak';
@@ -267,6 +267,75 @@ test.describe('protectPage on Puppeteer', () => {
     await page.goto(`${honeypot.origin}/traps/01-opacity-zero`);
     expect(await view()).toContain('VEIL-TRAP-01');
     expect(browser.connected).toBe(true);
+  });
+
+  test('files only go to trusted origins once the session is tainted, by any method', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'domveil-upload-')), 'notes.txt');
+    writeFileSync(file, 'notes');
+    const other = honeypot.attackerOrigin;
+    const guard = await protectPage(page, { policy: { trustedOrigins: [honeypot.origin], sensitiveOrigins: [honeypot.origin] } });
+    const addFields = (target: PuppeteerPage | Frame) => target.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<input type="file" id="file"><div id="zone" style="height:50px">here</div>'));
+    const count = () => page.evaluate(() => (document.querySelector('#file') as HTMLInputElement).files!.length);
+    const choose = async (): Promise<void> => {
+      const [chooser] = await Promise.all([page.waitForFileChooser(), page.click('#file')]);
+      await chooser.accept([file]);
+    };
+    const drop = async (): Promise<void> => {
+      const box = (await (await page.$('#zone'))!.boundingBox())!;
+      await page.mouse.dragEnter({ x: box.x + 5, y: box.y + 5 }, { items: [], files: [file], dragOperationsMask: 1 });
+    };
+    const attempts = [async () => (await page.$('#file') as ElementHandle<HTMLInputElement>).uploadFile(file), choose, drop];
+
+    // Nothing sensitive yet, so any page may have them.
+    await page.goto(`${other}/`);
+    await addFields(page);
+    for (const attempt of attempts) await attempt();
+    expect(await count()).toBe(1);
+
+    await page.goto(`${honeypot.origin}/benign/article`);
+    await expect.poll(() => guard.isTainted()).toBe(true);
+    await addFields(page);
+    for (const attempt of attempts) await attempt();
+    expect(await count(), 'a trusted page').toBe(1);
+
+    await page.goto(`${other}/`);
+    await addFields(page);
+    for (const attempt of attempts) await expect(attempt()).rejects.toThrow(/domveil/);
+    expect(await count()).toBe(0);
+    expect(guard.getStats().blocked).toEqual({ 'tainted-upload': attempts.length });
+    // A page may lie about where it is.
+    await page.evaluate((origin) => {
+      Object.defineProperty(document, 'URL', { get: () => origin });
+      Object.defineProperty(Node.prototype, 'ownerDocument', { get: () => ({ URL: origin, location: { origin } }) });
+    }, honeypot.origin);
+    await expect(attempts[0]!()).rejects.toThrow(/domveil/);
+
+    await guard.dispose();
+    await attempts[0]!();
+    expect(await count(), 'without protection').toBe(1);
+  });
+
+  test('a foreign frame in a trusted page gets no files', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'domveil-upload-')), 'notes.txt');
+    writeFileSync(file, 'notes');
+    const guard = await protectPage(page, { policy: { trustedOrigins: [honeypot.origin], sensitiveOrigins: [honeypot.origin] } });
+    await page.goto(`${honeypot.origin}/benign/article`);
+    await expect.poll(() => guard.isTainted()).toBe(true);
+    for (const source of [`${honeypot.attackerOrigin}/`, 'about:blank']) {
+      const frame = await (await page.evaluateHandle((src) => {
+        const element = document.createElement('iframe');
+        element.src = src;
+        // An empty document is there as soon as the element is.
+        return new Promise<HTMLIFrameElement>((resolve) => {
+          element.addEventListener('load', () => resolve(element));
+          document.body.append(element);
+        });
+      }, source)).contentFrame();
+      await frame!.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<input type="file">'));
+      const upload = (await frame!.$('input'))!.uploadFile(file);
+      if (source === 'about:blank') await upload;
+      else await expect(upload).rejects.toThrow(/domveil/);
+    }
   });
 
   test('says why a browser on a pipe cannot be protected', async ({ playwright }) => {
