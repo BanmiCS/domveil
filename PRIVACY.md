@@ -26,7 +26,7 @@ To protect AI browser agents and users from hidden prompt injections, the domvei
 
 - **No outbound network requests:** The extension contains no telemetry, crash reporting, analytics, ad SDKs, or remote API calls.
 - **No LLM / AI cloud calls:** All detection is deterministic and runs locally in bundled JavaScript.
-- **No browsing history collection:** Visited URLs, page text, and stripped payloads are never persisted to disk or sent off-device.
+- **No browsing history collection:** Your browsing history and page contents are never collected or transmitted. The only site-specific data saved to disk is the origin (for example, `https://example.com`) of each site where you explicitly switch protection off. It is kept in `chrome.storage.local` on your device and removed when you switch protection back on. The tainted origins listed above are held in memory only, for the current browser session.
 - **No third-party data sharing:** Because no data is collected, none can ever be sold, shared, or transferred.
 
 ## Verification & Open Source
