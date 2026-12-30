@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CDPSession, Frame, Page } from 'playwright-core';
-import { parseReport, REPORT_BINDING, type StrippedCounts } from './domReport.js';
+import { parseReport, REPORT_BINDING, type Stripped } from './domReport.js';
 
 /** Bundled browser script for the isolated world of such frames. */
 export const frameScriptPath = fileURLToPath(new URL('./frame-script.js', import.meta.url));
@@ -16,7 +16,7 @@ let source: string | undefined;
  * Resolves once the page is covered; frames in other processes follow as they appear. Only Chromium offers a way to
  * do this, so in other browsers the text in such frames is not scrubbed.
  */
-export async function scrubScriptlessFrames(page: Page, onReport: (counts: StrippedCounts) => void = () => {}): Promise<void> {
+export async function scrubScriptlessFrames(page: Page, onReport: (stripped: Stripped, url: string) => void = () => {}): Promise<void> {
   const context = page.context();
   if (context.browser()?.browserType().name() !== 'chromium') return;
   source ??= readFileSync(frameScriptPath, 'utf8');
@@ -27,10 +27,10 @@ export async function scrubScriptlessFrames(page: Page, onReport: (counts: Strip
   async function cover(target: Page | Frame): Promise<CDPSession> {
     const session = await context.newCDPSession(target);
     session.on('Runtime.bindingCalled', ({ name, payload }) => {
-      const counts = name === REPORT_BINDING && reportsLeft > 0 ? parseReport(payload) : null;
-      if (!counts) return;
+      const stripped = name === REPORT_BINDING && reportsLeft > 0 ? parseReport(payload) : null;
+      if (!stripped) return;
       reportsLeft -= 1;
-      onReport(counts);
+      onReport(stripped, page.url());
     });
     await Promise.all([
       session.send('Page.enable'),

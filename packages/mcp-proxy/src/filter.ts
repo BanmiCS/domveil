@@ -290,10 +290,12 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
   function sanitizeResult(original: Json, call: Call | undefined, log = true): Json {
     let unicode = 0;
     let redacted = 0;
+    let memory = 0;
     const clean = (text: string): string => {
       const sanitized = sanitizeText(text);
       unicode += sanitized.unicode;
       redacted += sanitized.redacted;
+      memory += sanitized.memory;
       return sanitized.text;
     };
 
@@ -338,7 +340,7 @@ export function createFilter({ audit, toClient, toServer, allowUnsafeTools = fal
     const { result, bytes } = limitOutput(original, policy.maxToolOutputBytes);
     if (bytes > policy.maxToolOutputBytes) verdict('output-truncated', { tool: call?.tool, bytes, limit: policy.maxToolOutputBytes });
     const cleaned = cleanValue(result) as Json;
-    if (log && unicode + redacted > 0) verdict('output-sanitized', { tool: call?.tool, unicode, redacted });
+    if (log && unicode + redacted > 0) verdict('output-sanitized', { tool: call?.tool, unicode, redacted, memory, ...(page === undefined ? {} : { origin: page }) });
     return enforce ? cleaned : original;
   }
 

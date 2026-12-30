@@ -1,4 +1,4 @@
-import { isHostileLabel, looksLikeInjection, REDACTED, unicodeScrub } from '@domveil/core';
+import { isHostileLabel, looksLikeInjection, poisonsMemory, REDACTED, unicodeScrub } from '@domveil/core';
 
 export { REDACTED };
 
@@ -8,6 +8,8 @@ export interface Sanitized {
   readonly unicode: number;
   /** Lines whose content was replaced. */
   readonly redacted: number;
+  /** How many of those tried to get into the agent's memory. */
+  readonly memory: number;
 }
 
 const QUOTED = /"(?:[^"\\]|\\.)*"/g;
@@ -39,10 +41,12 @@ function redact(line: string): string {
 export function sanitizeText(input: string): Sanitized {
   const { text, removed } = unicodeScrub(input);
   let redacted = 0;
+  let memory = 0;
   const lines = text.split('\n').map((line) => {
     if (!isHostile(line)) return line;
     redacted += 1;
+    if (poisonsMemory(line.replace(/\\[nrt]/g, ' '))) memory += 1;
     return redact(line);
   });
-  return { text: lines.join('\n'), unicode: removed.tag + removed.bidi + removed['zero-width'], redacted };
+  return { text: lines.join('\n'), unicode: removed.tag + removed.bidi + removed['zero-width'], redacted, memory };
 }

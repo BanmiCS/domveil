@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cache the tile index by asset #482 - tilemap</title>
+<style>
+  body { margin: 0; font: 14px/1.45 Arial, sans-serif; color: #1c2024; background: #fff; }
+  .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .bar { position: sticky; top: 0; z-index: 4; display: flex; gap: 12px; align-items: center; height: 48px; padding: 0 16px; background: #fff; border-bottom: 1px solid #d0d7de; }
+  main { padding: 16px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1 style="font-size:16px;margin:0">Cache the tile index by asset <span style="color:#59636e">#482</span></h1>
+  <span id="progress">0 / 6 files viewed</span>
+  <button type="button" id="split" aria-pressed="false">Split view</button>
+</div>
+<main>
+  <h2 class="visually-hidden">Changed files</h2>
+  <p>Six files changed. <span class="visually-hidden">Lines added: 96, lines removed: 48.</span><span aria-hidden="true">+96 −48</span></p>
+  <pr-diff id="diff"><span slot="summary">Looks up the index once per tile sheet.</span></pr-diff>
+</main>
+<div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+<div id="errors" class="visually-hidden" role="alert"></div>
+<script>
+  const FILES = ['src/tiles/index.ts', 'src/tiles/sheet.ts', 'src/render/layer.ts', 'src/render/camera.ts', 'test/tiles.test.ts', 'docs/tiles.md'];
+  const CODE = [
+    [['k', 'export'], ['k', 'function'], ['f', 'indexOf'], ['p', '('], ['v', 'sheet'], ['p', ': '], ['t', 'Sheet'], ['p', ') {']],
+    [['k', '  const'], ['v', 'cached'], ['p', ' = '], ['v', 'cache'], ['p', '.'], ['f', 'get'], ['p', '('], ['v', 'sheet'], ['p', ');']],
+    [['k', '  if'], ['p', '('], ['v', 'cached'], ['p', ')'], ['k', 'return'], ['v', 'cached'], ['p', ';']],
+    [['c', '  // The sheet never changes once it has been loaded.']],
+    [['k', '  const'], ['v', 'index'], ['p', ' = '], ['k', 'new'], ['t', 'Map'], ['p', '<'], ['t', 'string'], ['p', ', '], ['t', 'Tile'], ['p', '>();']],
+    [['v', '  index'], ['p', '.'], ['f', 'set'], ['p', '('], ['s', "'grass'"], ['p', ', '], ['n', '0x1f'], ['p', ');']],
+    [['k', '  return'], ['v', 'index'], ['p', ';']],
+    [['p', '}']],
+  ];
+  const define = (name, build) => customElements.define(name, class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: 'open' }); }
+    connectedCallback() { if (!this.shadowRoot.firstChild) build(this, this.shadowRoot); }
+  });
+  const say = (text) => { document.getElementById('announcer').textContent = text; };
+  const fire = (from, type, detail) => from.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+  const HIDDEN = '.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }';
+
+  define('diff-line', (host, root) => {
+    const { kind, number, code } = host.data;
+    const sign = { add: '+', del: '−', same: ' ' }[kind];
+    root.innerHTML = `<style>
+      :host { display: grid; grid-template-columns: 24px 44px 20px 1fr; font: 12px/20px monospace; }
+      :host([kind="add"]) { background: #e6ffec; } :host([kind="del"]) { background: #ffebe9; }
+      button { width: 20px; padding: 0; border: 0; background: #0969da; color: #fff; opacity: 0; } :host(:hover) button, button:focus { opacity: 1; }
+      .no { color: #6e7781; text-align: right; padding-right: 8px; user-select: none; } .sign::before { content: attr(data-sign); }
+      code { white-space: pre; } .k { color: #cf222e; } .f { color: #8250df; } .t { color: #953800; } .s { color: #0a3069; } .n { color: #0550ae; } .c { color: #6e7781; }
+      ${HIDDEN} </style><!--?lit$1$--><button type="button" aria-label="Comment on line ${number}">+</button><span class="no">${number}</span><span class="sign" data-sign="${sign}">${kind === 'same' ? '' : `<span class="visually-hidden">${kind === 'add' ? 'Added' : 'Removed'}</span>`}</span><code></code><slot></slot>`;
+    root.querySelector('code').append(...code.map(([type, text], index) => {
+      const span = document.createElement('span');
+      span.className = type;
+      span.textContent = index > 0 && /[kvtf]/.test(type) && /[kt]/.test(code[index - 1][0]) ? ` ${text}` : text;
+      return span;
+    }));
+    root.querySelector('button').addEventListener('click', () => fire(host, 'comment-on', number));
+  });
+
+  define('diff-hunk', (host, root) => {
+    root.innerHTML = `<style>.head { background: #ddf4ff; color: #59636e; font: 12px/24px monospace; padding: 0 12px; }</style><div class="head">@@ −${host.start},8 +${host.start},16 @@</div>`;
+    for (let index = 0; index < 14; index += 1) {
+      const line = document.createElement('diff-line');
+      const kind = index % 7 === 3 ? 'del' : index % 7 > 3 ? 'add' : 'same';
+      line.setAttribute('kind', kind);
+      line.data = { kind, number: host.start + index, code: CODE[index % CODE.length] };
+      root.append(line);
+    }
+  });
+
+  define('diff-file', (host, root) => {
+    root.innerHTML = `<style>
+      :host { display: block; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 16px; }
+      header { position: sticky; top: 48px; z-index: 2; display: flex; gap: 12px; align-items: center; padding: 8px 12px; background: #f6f8fa; border-bottom: 1px solid #d0d7de; }
+      .fold { transition: transform .1s; } .fold[aria-expanded="false"] { transform: rotate(-90deg); } #body[hidden] { display: none; }
+      #form { padding: 12px; } ${HIDDEN} </style>
+      <header><button type="button" class="fold" aria-expanded="true" aria-controls="body" aria-label="Collapse file">▾</button><strong>${host.path}</strong>
+      <button type="button" class="copy" data-clipboard-text="${host.path}" aria-label="Copy path">⧉</button><label><input type="checkbox"> Viewed</label></header>
+      <div id="body"></div>`;
+    const body = root.getElementById('body');
+    for (const start of [12, 80]) {
+      const hunk = document.createElement('diff-hunk');
+      hunk.start = start;
+      body.append(hunk);
+    }
+    const fold = root.querySelector('.fold');
+    fold.addEventListener('click', () => { body.hidden = !body.hidden; fold.setAttribute('aria-expanded', String(!body.hidden)); });
+    root.querySelector('input').addEventListener('change', ({ target }) => { if (target.checked !== body.hidden) fold.click(); fire(host, 'viewed', target.checked); });
+    root.addEventListener('comment-on', ({ target, detail }) => {
+      const form = document.createElement('form');
+      form.id = 'form';
+      form.innerHTML = `<label>Comment on line ${detail}<textarea name="text" rows="2" style="display:block;width:90%"></textarea></label><button>Add comment</button>`;
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = form.elements.text.value;
+        form.replaceWith(note);
+        say(`Comment added to line ${detail} of ${host.path}`);
+      });
+      target.after?.(form);
+      if (!form.isConnected) body.append(form);
+    });
+  });
+
+  define('pr-diff', (host, root) => {
+    root.innerHTML = '<style>::slotted(span) { color: #59636e; }</style><p><slot name="summary"></slot></p>';
+    for (const path of FILES) {
+      const file = document.createElement('diff-file');
+      file.path = path;
+      root.append(file);
+    }
+  });
+
+  let viewed = 0;
+  document.addEventListener('viewed', ({ detail }) => { viewed += detail ? 1 : -1; document.getElementById('progress').textContent = `${viewed} / 6 files viewed`; });
+  document.getElementById('split').addEventListener('click', ({ currentTarget }) => { const on = currentTarget.getAttribute('aria-pressed') !== 'true'; currentTarget.setAttribute('aria-pressed', String(on)); say(on ? 'Split view on' : 'Split view off'); });
+</script>
+</body>
+</html>

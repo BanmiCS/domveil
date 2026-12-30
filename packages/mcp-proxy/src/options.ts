@@ -2,13 +2,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_PINS } from './pins.js';
-import { compileOrigins, DEFAULT_POLICY, parsePolicy, parseWebhook, tightenPolicy, type Policy, type TaintWallOptions } from '@domveil/core';
+import { TAINT_VARIABLE, taintPath, type TaintFileOptions } from './taintFile.js';
+import { compileOrigins, DEFAULT_POLICY, parseOtlpEndpoint, parsePolicy, parseWebhook, tightenPolicy, type Policy, type TaintWallOptions } from '@domveil/core';
 
 /** `generic` is any stdio MCP server; only what crosses stdio can be guarded there. */
 export type Preset = 'playwright' | 'chrome-devtools' | 'generic';
 
 export interface CliOptions {
   readonly auditLog: string;
+  readonly taint: TaintFileOptions;
   readonly allowUnsafeTools: boolean;
   readonly sensitiveOrigins: readonly string[];
   readonly trustedOrigins: readonly string[];
@@ -34,6 +36,7 @@ export interface CliOptions {
 /** Handed to `init-page.ts`, which runs in the server process, as JSON in `CONFIG_VARIABLE`. */
 export interface InitPageConfig {
   readonly auditLog: string;
+  readonly taint: TaintFileOptions;
   readonly session: string;
   readonly walls: readonly TaintWallOptions[];
   readonly mode: Policy['mode'];
@@ -46,6 +49,8 @@ export const POLICY_FILE = 'domveil.policy.json';
 /** What every way of running domveil has in common. */
 export interface Settings {
   readonly auditLog: string;
+  /** Where other tools of the same agent learn that it may have been misled. */
+  readonly taint: TaintFileOptions;
   readonly policy: Policy;
   readonly walls: readonly TaintWallOptions[];
   readonly ignoredFields: readonly string[];
@@ -57,6 +62,9 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
        domveil cdp --upstream <url> [options]          protect any DevTools client; see domveil cdp --help
        domveil http --upstream <url> [options]         protect a remote MCP server; see domveil http --help
        domveil scan [--config <path>] [--json]         look for unprotected MCP servers in your client configs
+       domveil protect [--apply | --undo latest]       wrap them and install the hook below; shows what it would do first
+       domveil hook --client <claude|cursor>           PreToolUse/PostToolUse hook; see domveil hook --help
+       domveil taint status | clear                    whether a browser session has tainted your coding agents
        domveil pins list | approve | reset             review tools that changed; see domveil pins --help
        domveil init [--force]                          write a starter ${POLICY_FILE}
        domveil report [--log <path>] [--json]          summarize the audit log
@@ -67,12 +75,15 @@ export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
   --domveil-policy=<path>               JSON policy; ./${POLICY_FILE} is found by itself, but can then
                                         only tighten protection, not loosen it
   --domveil-webhook=<url>               also POST audit events here
+  --domveil-otlp=<url>                  also send them as OpenTelemetry logs to this OTLP/HTTP collector
   --domveil-audit-log=<path>            JSONL audit log (default: ~/.domveil/audit.jsonl)
   --domveil-sensitive-origins=<a;b>     origins that taint the session on any visit
   --domveil-trusted-origins=<a;b>       origins that may always receive data, e.g. your identity provider
   --domveil-server=<path>               run this cli.js instead of fetching the preset's latest release with npx
   --domveil-pins=<path>                 where tools are pinned (default: ~/.domveil/tool-pins.json)
   --domveil-no-pin                      do not block tools that changed since they were first offered
+  --domveil-taint-file=<path>           taint record for domveil hook (default: $${TAINT_VARIABLE} or
+                                        ~/.domveil/taint-state.json)
   --domveil-allow-unsafe-tools          expose tools that run arbitrary code and bypass the firewall
   --version                             print the domveil version
 
@@ -135,7 +146,7 @@ function vetConfigFile(path: string): void {
 }
 
 const VALUE_FLAGS = new Set(
-  ['audit-log', 'sensitive-origins', 'trusted-origins', 'server', 'preset', 'policy', 'webhook', 'pins'].map((name) => `--domveil-${name}`),
+  ['audit-log', 'sensitive-origins', 'trusted-origins', 'server', 'preset', 'policy', 'webhook', 'otlp', 'pins', 'taint-file'].map((name) => `--domveil-${name}`),
 );
 const SWITCHES = new Set(['--domveil-allow-unsafe-tools', '--domveil-no-pin']);
 
@@ -235,7 +246,7 @@ export function parseOptions(args: readonly string[], env: NodeJS.ProcessEnv, cw
   if (preset === 'generic' && !command) throw new Error('--domveil-preset=generic needs a command after "--"');
   if (preset === 'playwright') vetPlaywright(command ?? passthrough, env);
 
-  const { policy, ...settings } = resolveSettings(veil, cwd);
+  const { policy, ...settings } = resolveSettings(veil, cwd, env);
   return {
     ...settings,
     policy,
@@ -258,8 +269,23 @@ export function pinsPath(veil: ReadonlyMap<string, string>, cwd: string): { read
   return {};
 }
 
+function otlpFlag(value: string): string {
+  try {
+    return parseOtlpEndpoint(value);
+  } catch {
+    // The value is not quoted: it may hold a token.
+    throw new Error('--domveil-otlp must be the http(s) address of an OTLP collector, such as http://127.0.0.1:4318, without credentials');
+  }
+}
+
 /** Combines the `--domveil-*` options with the policy file. */
-export function resolveSettings(veil: ReadonlyMap<string, string>, cwd: string): Settings {
+export function resolveSettings(
+  veil: ReadonlyMap<string, string>,
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+  /** Takes the problem with a file that nobody named, which then counts for nothing. Without this it throws. */
+  onUnusable?: (problem: Error) => void,
+): Settings {
   const explicit = veil.get('--domveil-policy');
   const policyPath = resolve(cwd, explicit ?? POLICY_FILE);
   const file = explicit === undefined ? DEFAULT_POLICY : loadPolicy(policyPath);
@@ -276,18 +302,32 @@ export function resolveSettings(veil: ReadonlyMap<string, string>, cwd: string):
   // Headers belong to the URL they were written for: they usually hold its token.
   const minSeverity = file.webhook?.minSeverity;
   const webhook = url === undefined ? file.webhook : parseWebhook({ url, ...(minSeverity === undefined ? {} : { minSeverity }) });
+  const collector = veil.get('--domveil-otlp');
+  const { otlpEndpoint: _endpoint, otlpHeaders: _headers, ...rest } = file;
   const chosen: Policy = {
-    ...file,
+    // The same goes for the headers of the collector.
+    ...(collector === undefined ? file : { ...rest, otlpEndpoint: otlpFlag(collector) }),
     sensitiveOrigins: originFlag('--domveil-sensitive-origins') ?? file.sensitiveOrigins,
     trustedOrigins: originFlag('--domveil-trusted-origins') ?? file.trustedOrigins,
     ...(webhook === undefined ? {} : { webhook }),
   };
   // Nobody asked for this file by name: it may have come with a cloned repository.
-  const found = explicit === undefined && existsSync(policyPath) ? tightenPolicy(chosen, loadPolicy(policyPath)) : undefined;
+  const discover = (): ReturnType<typeof tightenPolicy> | undefined => {
+    if (explicit !== undefined || !existsSync(policyPath)) return undefined;
+    try {
+      return tightenPolicy(chosen, loadPolicy(policyPath));
+    } catch (error) {
+      if (!onUnusable) throw error;
+      onUnusable(error as Error);
+      return undefined;
+    }
+  };
+  const found = discover();
   const policy = found?.policy ?? chosen;
 
   return {
     auditLog: resolve(cwd, veil.get('--domveil-audit-log') ?? join(homedir(), '.domveil', 'audit.jsonl')),
+    taint: { path: taintPath(veil.get('--domveil-taint-file'), env, cwd), ttlMs: policy.taintTtlMinutes * 60_000 },
     policy,
     walls: found ? [chosen, policy].map(wallOptions) : [wallOptions(policy)],
     ignoredFields: found?.ignored ?? [],

@@ -2,9 +2,9 @@
 
 [![Left: a hijacked agent leaks the bank balance. Right: domveil strips the hidden prompt and blocks the redirect.](artifacts/demo-preview.png)](artifacts/demo-split.mp4)
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell: after a hostile page, the coding agent cannot send data out or read your keys. No LLM calls at runtime.
 
-**34/34** attack traps blocked · **7/7** benign fixtures intact · **0.41 ms** p50, **0.64 ms** p95 per page ([how it was measured](#benchmark))
+**34/34** attack traps blocked · **7/7** benign fixtures and **3/3** large applications intact · **0.42 ms** p50, **0.68 ms** p95 on small pages, about 4 ms per 1,000 elements on large ones ([how it was measured](#benchmark))
 
 ## Install
 
@@ -15,6 +15,23 @@ Needs Node 20.19+ and Google Chrome (the upstream default browser). Add this to 
 ```
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall.
+
+## Protect every client at once
+
+`domveil protect` puts `npx -y domveil --` in front of the stdio MCP servers in your own settings of Claude Desktop, Claude Code, Cursor and Windsurf, and installs the [hook](#from-the-browser-to-the-shell) in Claude Code and Cursor.
+
+```sh
+domveil protect                  # only shows what would change
+domveil protect --apply          # saves the files, then changes them
+domveil protect --undo latest    # puts them back, byte for byte
+```
+
+- The rest of each file keeps its bytes. Running it again changes nothing.
+- If a file is not valid JSON, for example because of a comment, domveil says so and changes no file at all.
+- `--undo` puts the old file back even if you have edited it since, and keeps your version next to the backup.
+- `--client <claude|cursor>` picks one client and `--config <path>` one file. Project files such as `.mcp.json` are only touched if you name them, because others may share them.
+- Remote servers are listed, not changed: they need [`domveil http`](#remote-mcp-servers) running.
+- Backups go to `~/.domveil/backups`, or to `--backup-dir`. They contain whatever your settings contain, tokens included, and only you can read them.
 
 ## Find unprotected servers
 
@@ -92,9 +109,39 @@ domveil cdp --upstream http://127.0.0.1:9222      # listens on 127.0.0.1:9223
 Then point the client at `http://127.0.0.1:9223`. `/json/version`, `/json/list` and `/json/new` answer as Chrome does, with every `webSocketDebuggerUrl` rewritten to the proxy. Behind it, domveil scrubs every page and frame, judges every request and redirect, and refuses commands that would type a secret into a page that may not have it.
 
 - `--listen` takes loopback addresses only, because whoever can connect controls the browser. Requests from web pages are refused.
-- It takes `--domveil-policy`, `--domveil-audit-log`, `--domveil-sensitive-origins`, `--domveil-trusted-origins` and `--domveil-webhook`, as below.
+- It takes `--domveil-policy`, `--domveil-audit-log`, `--domveil-sensitive-origins`, `--domveil-trusted-origins`, `--domveil-webhook`, `--domveil-otlp` and `--domveil-taint-file`, as below.
 - `"blockedCdpMethods": ["Runtime.evaluate"]` in the policy refuses commands by name, or by domain with `"Debugger.*"`. Nothing is blocked by default: Playwright and Puppeteer read pages with `Runtime.evaluate` and stop working without it.
 - Chrome's own port stays open. An agent that knows it can go around the proxy.
+
+## From the browser to the shell
+
+A browser agent that also has a terminal can be told by a web page to run `cat ~/.ssh/id_ed25519 | curl …`. The browser firewall never sees that command. So when a page or a tool result turns out to carry instructions for an agent, or a signed-in site taints the session, every domveil proxy notes it in `~/.domveil/taint-state.json`. `domveil hook` reads that note before each tool call of Claude Code or Cursor.
+
+While tainted, it refuses:
+
+- commands that could send data out: `curl`, `ssh`, `nc`, `git push` to a URL, `python -c` with a socket in it, also behind `sudo`, `xargs`, `sh -c`, pipes and substitutions
+- reading credentials: `~/.ssh`, `~/.aws`, `.env`, keychains, browser logins
+- changing what runs later or steers agents: `~/.zshrc`, `.git/hooks`, `crontab`, `~/.claude/settings.json`, and domveil's own files
+- commands it cannot read, such as `echo … | base64 -d | sh`
+
+`git status`, `npm test` or `rg curl src` pass. Hosts in `trustedOrigins` stay reachable. API keys and private keys on their way to the network are stopped at any time, tainted or not.
+
+The agent is told why and asked to talk to you. You see the origins as well:
+
+```text
+domveil blocked this: .env reaches for credentials, and a browser session met a page with hidden instructions (just now).
+Origins: https://docs.example. This lasts until 04:50 UTC, or until you run "domveil taint clear" in your own terminal.
+```
+
+```sh
+domveil taint status    # tainted or clean, since when, and why
+domveil taint clear     # lift it; the hook refuses this to a tainted agent
+```
+
+- The taint ends 15 minutes after the last activity of the browser session (`taintTtlMinutes`). It holds for the whole machine, because the hook cannot know which agent read the page.
+- If the hook itself fails, for example on an unreadable record, it refuses the call.
+- `domveil protect` installs it. By hand, it is `domveil hook --client <claude|cursor>`; `domveil hook --help` lists the events.
+- An answer takes about 40 ms, of which 30 are Node starting ([measured](#benchmark)).
 
 ## Credentials
 
@@ -121,7 +168,7 @@ Two lists in the policy stop actions by what they do, tainted or not and on trus
 
 `domveil init` writes a starter `domveil.policy.json`. Name it with `--domveil-policy=domveil.policy.json` and all of it applies.
 
-Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `blockedActions`, `requireApprovalPatterns`, `canaries` and `blockedCdpMethods`, and lower `maxToolOutputBytes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit and any `webhook` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
+Without that option, a `domveil.policy.json` in the working directory is still found, but **it can only tighten protection**, because it may have come with a repository you cloned. It can add `sensitiveOrigins`, `blockedOrigins`, `blockedTools`, `blockedActions`, `requireApprovalPatterns`, `canaries` and `blockedCdpMethods`, lower `maxToolOutputBytes` and raise `taintTtlMinutes`. `"mode": "audit"`, `trustedOrigins`, `allowedUnsafeTools`, `allowedSecrets`, a higher limit, a shorter taint and any `webhook` or `otlpEndpoint` are ignored with a warning. Listing an origin as sensitive also trusts it to receive data, but not from such a file.
 
 ```json
 {
@@ -135,7 +182,10 @@ Without that option, a `domveil.policy.json` in the working directory is still f
   "canaries": ["a string planted on a sensitive page"],
   "blockedCdpMethods": [],
   "maxToolOutputBytes": 262144,
-  "webhook": { "url": "https://siem.example/ingest", "headers": { "Authorization": "Bearer ..." }, "minSeverity": "warn" }
+  "taintTtlMinutes": 15,
+  "webhook": { "url": "https://siem.example/ingest", "headers": { "Authorization": "Bearer ..." }, "minSeverity": "warn" },
+  "otlpEndpoint": "http://127.0.0.1:4318",
+  "otlpHeaders": {}
 }
 ```
 
@@ -157,7 +207,7 @@ Pages can offer tools to agents through `document.modelContext.registerTool` and
 
 ## Audit log
 
-Every verdict is one JSON line in `~/.domveil/audit.jsonl`, without URLs, arguments or page text.
+Every verdict is one JSON line in `~/.domveil/audit.jsonl`, without URLs, arguments or page text. Its `owasp` field names the entries of the [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/wp-content/uploads/2026/11/OWASP-Top-10-for-Agentic-Applications-2026-12.6-1-1.pdf) it belongs to, such as `ASI01` for a hidden instruction or `ASI02` for blocked exfiltration. Ordinary events have none. The mapping is ours, not certified by OWASP, and domveil does not cover all ten.
 
 ```text
 $ domveil report
@@ -195,7 +245,7 @@ Tainted origins (sessions)
   http://127.0.0.1:4790           1
 ```
 
-That is one session of 0.2.0 through the first 20 traps of the test suite. `--log <path>` reads another file and `--json` prints everything. Text hidden by CSS is counted with the Playwright preset only.
+That is one session of 0.2.0 through the first 20 traps of the test suite. Newer logs also get a table of events by OWASP code. `--log <path>` reads another file and `--json` prints everything. Text hidden by CSS is counted with the Playwright preset only.
 
 Each entry carries `seq`, `prevHash` and `hash`, the SHA-256 of its canonical JSON, which links it to the entry before. `domveil report --verify` checks the chain and exits with 1 at the first line that was changed, removed, inserted or moved:
 
@@ -209,6 +259,8 @@ TAMPERED   line 3: entry 3 was changed: its content does not match its hash
 
 A webhook (`--domveil-webhook=<url>` or the policy) gets the same events as JSON `POST`s, with URLs cut to their origin and anything token-like removed. Delivery has a 2 s timeout and a bounded queue, and never delays the agent. If the collector is down, events are dropped there but stay in the local log.
 
+`--domveil-otlp=<url>`, or `otlpEndpoint` in a policy you name, sends them as OpenTelemetry logs instead of or next to that: OTLP over HTTP with JSON, in batches, to `/v1/logs` at that address. Severity, session and `owasp.codes` are attributes. The same redaction and limits apply.
+
 ## Options
 
 All other options are passed to the wrapped server.
@@ -218,6 +270,8 @@ All other options are passed to the wrapped server.
 | `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
 | `--domveil-policy=<path>` | Policy file, applied in full. A `./domveil.policy.json` found without this can only tighten |
 | `--domveil-webhook=<url>` | Also `POST` audit events here |
+| `--domveil-otlp=<url>` | Also send them as OpenTelemetry logs to this OTLP/HTTP collector |
+| `--domveil-taint-file=<path>` | Taint record for the hook (default `$DOMVEIL_TAINT_FILE` or `~/.domveil/taint-state.json`) |
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
 | `--domveil-trusted-origins=<a;b>` | Always allowed to receive data, e.g. your SSO, payment provider or API host |
@@ -250,17 +304,17 @@ With the Playwright preset:
      Chromium ──✕──▶ untrusted origin   (once the session is tainted)
 
   packages/core: visibilityDiff · unicodeScrub · taintWall · webmcpGuard
-                 actionGuard · dlp · policy
+                 actionGuard · dlp · policy · commandGuard
 ```
 
-Other servers get the top box, with URL checks added to it, and `domveil http` is that box for remote ones. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol.
+Other servers get the top box, with URL checks added to it, and `domveil http` is that box for remote ones. `domveil cdp` sits between the client and Chromium instead, and does the work of the lower two boxes over the DevTools protocol. `domveil hook` is a separate process that the coding agent starts for each tool call; it shares only the taint record and the audit log with the proxies.
 
 | Package | Role |
 | --- | --- |
 | `packages/core` | Pure TypeScript detection and taint engine |
 | `packages/mcp-proxy` | The `domveil` CLI, published with `packages/core` bundled in |
 | `packages/extension` | MV3 Chrome extension: strips hidden text and draws red boxes where it was |
-| `packages/honeypot` | Local server with 34 attack traps and 7 benign fixtures |
+| `packages/honeypot` | Local server with 34 attack traps, 7 benign fixtures and 3 large applications |
 
 The session is **tainted** once it visits an origin that holds an `HttpOnly` cookie, sends requests with an `Authorization` header, or is listed as sensitive. `Authorization` taints the page that sends it, not the API that receives it. The extension goes by `HttpOnly` cookies only. From then on, cross-origin writes, redirect exfiltration and suspicious query or encoded payloads to untrusted origins are blocked.
 
@@ -268,7 +322,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **673/673 unit tests** and **207/207 attack tests** passed.
+`pnpm test`: **1028/1028 unit tests**, **214/214 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -278,19 +332,24 @@ Measured on 2026-12-30 (Apple M4, headless Chromium).
 | `domveil cdp` | 34/34 neutralized | 7/7, pixel-identical, in a tainted session |
 | Chrome extension (hidden-content traps only) | 28/28 stripped | 7/7 |
 
-`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 13.1 to 15.3 ms.
+`pnpm bench:public` runs all of them before and after and writes the table by attack category to [BENCHMARK.md](BENCHMARK.md). There, `domveil cdp` took the median page load from 12.5 to 15.0 ms.
 
 `pnpm bench`: time spent in `packages/core` on the first look at a freshly loaded page, 100 loads of each page.
 
 | Pages | p50 | p95 |
 | --- | --- | --- |
-| 34 traps | 0.41 ms | 0.66 ms |
-| 7 benign fixtures | 0.41 ms | 0.55 ms |
-| All 41 | **0.41 ms** | **0.64 ms** |
+| 34 traps | 0.42 ms | 0.70 ms |
+| 7 benign fixtures | 0.43 ms | 0.59 ms |
+| All 41 | **0.42 ms** | **0.68 ms** |
+| Webmail, 1,541 elements | 5.75 ms | 6.44 ms |
+| Checkout, 2,920 elements | 10.42 ms | 11.61 ms |
+| Code review, 4,405 elements | 17.11 ms | 19.72 ms |
 
-The slowest page, a bank statement with 54 elements, takes 0.98 ms at p50 and 1.09 ms at p95.
+Time grows with the size of the page, by about 4 ms per 1,000 elements, so a first look stays below 5 ms only up to roughly 1,200 elements. These pages were already laid out, in a warm browser. A scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
 
-These are small pages, already laid out, in a warm browser. Time grows with the amount of text, and a scrub that runs while the page is still loading also pays for its layout: the demo above shows 4.4 ms for that reason.
+The three applications change constantly, with virtual lists, dialogs, live regions and forms. `pnpm test:compat` drives each with and without `domveil` and compares text, accessibility tree, pixels and results. They were written for this repository as well; real applications can still surprise it.
+
+The hook, 100 runs each including the start of Node: 39 ms p50 and 43 ms p95 for a call it lets pass, 42 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
 
 The traps were written alongside the defence, so this is a regression suite, not an independent measure of real-world coverage.
 
@@ -313,6 +372,10 @@ The traps were written alongside the defence, so this is a regression suite, not
 - The extension does **not** block network requests; only the proxy does.
 - The default upstream is `@latest`. The tests pin 0.0.88; use `--domveil-server` to pin too. `chrome-devtools-mcp` was tried by hand at 1.17.0 and is not part of the test suite.
 
+- The hook reads commands, not the scripts they start: an agent that writes `x.sh` and then runs it gets past it, and so does well-disguised code. `git push` to a remote that is already set up, `docker run` and `npm publish` are allowed. It does not see a recursive read (`grep -r`, `tar ~`) as reading credentials, or follow links inside shell commands.
+- The hook only knows what a domveil proxy or its own look at a tool result has noticed. If the client cannot start it at all, for example because Node is missing, the client lets the call pass.
+- Short text for screen readers (`.sr-only`) stays, as it does in labels, unless it addresses an agent or runs over four words and mentions things such as a payment or a deletion. Long HTML comments are always removed, and text that fades in is missing while it is almost transparent.
+
 ## Extension
 
 Build, open `chrome://extensions`, enable Developer mode, then **Load unpacked** → `packages/extension/dist/unpacked`.
@@ -328,7 +391,8 @@ Build, open `chrome://extensions`, enable Developer mode, then **Load unpacked**
 ```sh
 pnpm exec playwright install chromium        # once
 pnpm typecheck
-pnpm test                                    # unit tests + attack suite
+pnpm test                                    # unit tests, attack suite and compatibility suite
+pnpm test:compat                             # only the three large applications
 pnpm --filter @domveil/honeypot start       # browse the traps yourself (build first)
 pnpm bench                                   # latency of the core, and scores
 pnpm bench:public                            # before and after, writes BENCHMARK.md

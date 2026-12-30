@@ -94,20 +94,22 @@ export function parseScanArgs(args: readonly string[]): ScanOptions {
 
 // --- Settings files ---
 
-interface ConfigFile {
+export interface ConfigFile {
   readonly client: string;
   readonly path: string;
+  /** Belongs to a directory, and often to everyone who works on what is in it. */
+  readonly isProject?: true;
 }
 
 /** Where the clients keep their settings on macOS and Linux. */
 export function clientConfigs(home = homedir(), cwd = process.cwd()): readonly ConfigFile[] {
-  const files = [
+  const files: readonly ConfigFile[] = [
     { client: 'Claude Desktop', path: join(home, 'Library/Application Support/Claude/claude_desktop_config.json') },
     { client: 'Claude Desktop', path: join(home, '.config/Claude/claude_desktop_config.json') },
     { client: 'Claude Code', path: join(home, '.claude.json') },
-    { client: 'Claude Code', path: join(cwd, '.mcp.json') },
+    { client: 'Claude Code', path: join(cwd, '.mcp.json'), isProject: true },
     { client: 'Cursor', path: join(home, '.cursor/mcp.json') },
-    { client: 'Cursor', path: join(cwd, '.cursor/mcp.json') },
+    { client: 'Cursor', path: join(cwd, '.cursor/mcp.json'), isProject: true },
     { client: 'Windsurf', path: join(home, '.codeium/windsurf/mcp_config.json') },
     { client: 'Windsurf', path: join(home, '.codeium/mcp_config.json') },
   ];
@@ -192,7 +194,7 @@ function kindOf(name: string, command: readonly string[]): Kind {
 }
 
 /** The options given to domveil, if that is what the command runs. */
-function ownOptions(command: readonly string[]): readonly string[] | null {
+export function ownOptions(command: readonly string[]): readonly string[] | null {
   const script = command.findIndex((word) => OWN_SCRIPT.test(word.replaceAll('\\', '/')));
   if (script !== -1 && script <= 1) return command.slice(script + 1);
   if (programOf(command) !== 'domveil') return null;

@@ -18,7 +18,9 @@ Point the client at the --listen address instead of Chrome's own port.
   --domveil-audit-log <path>            JSONL audit log (default: ~/.domveil/audit.jsonl)
   --domveil-sensitive-origins <a;b>     origins that taint the session on any visit
   --domveil-trusted-origins <a;b>       origins that may always receive data
-  --domveil-webhook <url>               also POST audit events here`;
+  --domveil-webhook <url>               also POST audit events here
+  --domveil-otlp <url>                  also send them as OpenTelemetry logs to this OTLP/HTTP collector
+  --domveil-taint-file <path>           taint record for domveil hook (default: ~/.domveil/taint-state.json)`;
 
 const VALUES = new Set(['--upstream', '--listen', ...SETTING_FLAGS]);
 const DEFAULT_LISTEN = '127.0.0.1:9223';

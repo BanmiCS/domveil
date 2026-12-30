@@ -9,7 +9,8 @@ export interface DeliveryStats {
   readonly dropped: number;
 }
 
-export interface Webhook {
+/** Somewhere audit entries are sent. */
+export interface LogSink {
   /** Returns at once and never throws. */
   push(entry: AuditEntry): void;
   /** Gives pending deliveries a last chance. */
@@ -52,7 +53,7 @@ export function redactEntry(entry: AuditEntry): Record<string, unknown> {
   return Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, OWN_FIELDS.has(key) ? value : clean(value)]));
 }
 
-export function createWebhook({ url, headers = {}, minSeverity = 'warn' }: WebhookPolicy, send: typeof fetch = fetch): Webhook {
+export function createWebhook({ url, headers = {}, minSeverity = 'warn' }: WebhookPolicy, send: typeof fetch = fetch): LogSink {
   const threshold = SEVERITIES.indexOf(minSeverity);
   const queue: string[] = [];
   const abort = new AbortController();
@@ -122,10 +123,10 @@ export interface LogFollower {
 
 /**
  * Hands over what this session appends to the audit log from now on. Two processes write to it, the proxy and the
- * browser server, and only the proxy should know the webhook. Read errors never reach the caller.
+ * browser server, and only the proxy should know where else entries go. Read errors never reach the caller.
  */
 export function followLog(path: string, session: string, onEntry: (entry: AuditEntry) => void): LogFollower {
-  if (!statSync(path).isFile()) throw new Error(`the webhook needs an audit log that is a regular file, not ${path}`);
+  if (!statSync(path).isFile()) throw new Error(`sending audit events elsewhere needs an audit log that is a regular file, not ${path}`);
   let offset = statSync(path).size;
   let partial = Buffer.alloc(0);
 

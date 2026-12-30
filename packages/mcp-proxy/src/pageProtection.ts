@@ -1,6 +1,6 @@
 // What protects a document from the inside.
-import { createLiveScrubber, scrubText, scrubToolPayload, webmcpGuard } from '@domveil/core';
-import { REPORT_BINDING, type StrippedCounts, type StrippedKind } from './domReport.js';
+import { addressesAgent, createLiveScrubber, isScriptless, poisonsMemory, scrubText, scrubToolPayload, webmcpGuard } from '@domveil/core';
+import { REPORT_BINDING, type StrippedKind } from './domReport.js';
 
 interface Tool {
   readonly name: string;
@@ -20,6 +20,9 @@ interface ModelContextLike {
 
 type Send = (payload: string) => unknown;
 
+/** Longer than interfaces take to fade something in. */
+const LASTING_MS = 500;
+
 export function protectPage(): void {
   // --- Reports to the audit log: counts per category, never text ---
 
@@ -37,11 +40,13 @@ export function protectPage(): void {
     });
   }
 
-  const reported = new Map<StrippedKind, number>();
+  /** Kinds, and in how many cases the text was meant for an agent. */
+  type Counter = StrippedKind | 'instructions';
+  const reported = new Map<Counter, number>();
 
   /** `total` is everything stripped from this document so far. A scrub that finds the same text again reports nothing. */
-  function report(total: ReadonlyMap<StrippedKind, number>): void {
-    const added: Partial<Record<StrippedKind, number>> = {};
+  function report(total: ReadonlyMap<Counter, number>): void {
+    const added: Partial<Record<Counter, number>> = {};
     for (const [kind, count] of total) {
       const before = reported.get(kind) ?? 0;
       if (count <= before) continue;
@@ -51,11 +56,25 @@ export function protectPage(): void {
     if (Object.keys(added).length === 0) return;
     // Playwright's binding rejects when the page goes away first; the count is then lost, which is all it is worth.
     // The one of the DevTools protocol returns nothing.
-    const sent = send?.(JSON.stringify(added satisfies StrippedCounts));
+    const sent = send?.(JSON.stringify(added));
     if (sent instanceof Promise) sent.catch(() => {});
   }
 
-  const reportOne = (kind: 'webmcp-tool' | 'webmcp-output' | 'clipboard'): void => report(new Map([[kind, (reported.get(kind) ?? 0) + 1]]));
+  let lasting: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * A menu that fades in is transparent for a moment, and its text comes back right after. So harmless text only counts
+   * if it is still hidden a little later, while an instruction counts at once.
+   */
+  function reportScrub(total: ReadonlyMap<Counter, number>): void {
+    clearTimeout(lasting);
+    // Timers never fire where scripts are off.
+    if ((total.get('instructions') ?? 0) > (reported.get('instructions') ?? 0) || isScriptless()) report(total);
+    else lasting = setTimeout(report, LASTING_MS, total);
+  }
+
+  const reportOne = (kind: 'webmcp-tool' | 'webmcp-output' | 'clipboard'): void =>
+    report(new Map<Counter, number>([kind, 'instructions' as const].map((counter) => [counter, (reported.get(counter) ?? 0) + 1])));
 
   // --- Hidden text ---
 
@@ -71,9 +90,13 @@ export function protectPage(): void {
       if (root === document) vetPolyfills();
     },
     onScrub: (findings) => {
-      const total = new Map<StrippedKind, number>();
-      for (const { reason } of findings) total.set(reason, (total.get(reason) ?? 0) + 1);
-      report(total);
+      const total = new Map<Counter, number>();
+      const count = (counter: Counter): unknown => total.set(counter, (total.get(counter) ?? 0) + 1);
+      for (const { reason, text } of findings) {
+        count(poisonsMemory(text) ? 'memory-poisoning' : reason);
+        if (addressesAgent(text)) count('instructions');
+      }
+      reportScrub(total);
     },
   });
 

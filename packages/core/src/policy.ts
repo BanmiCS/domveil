@@ -32,7 +32,13 @@ export interface Policy {
   readonly requireApprovalPatterns: readonly string[];
   /** UTF-8 bytes of text one tool result may hold. */
   readonly maxToolOutputBytes: number;
+  /** How long after the last sign of trouble `domveil hook` stays strict. */
+  readonly taintTtlMinutes: number;
   readonly webhook?: WebhookPolicy;
+  /** OpenTelemetry collector that gets the audit events as logs over OTLP/HTTP. */
+  readonly otlpEndpoint?: string;
+  /** Sent along, e.g. for authentication. */
+  readonly otlpHeaders?: Readonly<Record<string, string>>;
 }
 
 export const DEFAULT_POLICY: Policy = {
@@ -48,6 +54,7 @@ export const DEFAULT_POLICY: Policy = {
   blockedActions: [],
   requireApprovalPatterns: [],
   maxToolOutputBytes: 262_144,
+  taintTtlMinutes: 15,
 };
 
 /** Tools that run arbitrary code, or change the network, around the firewall. */
@@ -67,6 +74,7 @@ export const UNSAFE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const MIN_OUTPUT_BYTES = 1024;
+const MAX_TTL_MINUTES = 7 * 24 * 60;
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -137,34 +145,50 @@ function actionPatterns(value: unknown, key: 'blockedActions' | 'requireApproval
   return patterns;
 }
 
+function collectorUrl(value: unknown, key: string, headersKey: string): URL {
+  const parsed = typeof value === 'string' && URL.canParse(value) ? new URL(value) : null;
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    return fail(key, `an http(s) URL without credentials; put those in "${headersKey}"`);
+  }
+  return parsed;
+}
+
+function headerMap(value: unknown, key: string): Readonly<Record<string, string>> {
+  const headers = object(value, key, Object.keys(value ?? {}));
+  if (!Object.values(headers).every((entry) => typeof entry === 'string')) fail(key, 'an object of strings');
+  try {
+    new Headers(headers as Record<string, string>);
+  } catch {
+    // The cause would quote the value, which is usually a token.
+    fail(key, 'valid HTTP headers');
+  }
+  return headers as Record<string, string>;
+}
+
+/** Collectors are named by their base address, or in full if they do not use the standard path. */
+export function parseOtlpEndpoint(value: unknown): string {
+  const url = collectorUrl(value, 'otlpEndpoint', 'otlpHeaders');
+  if (url.pathname === '/') url.pathname = '/v1/logs';
+  return url.href;
+}
+
 export function parseWebhook(value: unknown): WebhookPolicy {
   const { url, headers, minSeverity } = object(value, 'webhook', ['url', 'headers', 'minSeverity']);
-  const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
-  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-    return fail('webhook.url', 'an http(s) URL without credentials; put those in "headers"');
-  }
-  if (headers !== undefined) {
-    const entries = Object.values(object(headers, 'webhook.headers', Object.keys(headers ?? {})));
-    if (!entries.every((entry) => typeof entry === 'string')) fail('webhook.headers', 'an object of strings');
-    try {
-      new Headers(headers as Record<string, string>);
-    } catch {
-      // The cause would quote the value, which is usually a token.
-      fail('webhook.headers', 'valid HTTP headers');
-    }
-  }
   return {
-    url: parsed.href,
-    ...(headers === undefined ? {} : { headers: headers as Record<string, string> }),
+    url: collectorUrl(url, 'webhook.url', 'headers').href,
+    ...(headers === undefined ? {} : { headers: headerMap(headers, 'webhook.headers') }),
     ...(minSeverity === undefined ? {} : { minSeverity: oneOf(minSeverity, 'webhook.minSeverity', SEVERITIES) }),
   };
 }
 
 /** Validates a parsed policy file and fills in defaults. Throws on unknown keys, wrong types and contradictions. */
 export function parsePolicy(value: unknown): Policy {
-  const raw = object(value, 'the policy', [...Object.keys(DEFAULT_POLICY), 'webhook']);
+  const raw = object(value, 'the policy', [...Object.keys(DEFAULT_POLICY), 'webhook', 'otlpEndpoint', 'otlpHeaders']);
   const max = raw['maxToolOutputBytes'] ?? DEFAULT_POLICY.maxToolOutputBytes;
   if (!Number.isSafeInteger(max) || (max as number) < MIN_OUTPUT_BYTES) fail('maxToolOutputBytes', `an integer of at least ${MIN_OUTPUT_BYTES}`);
+  const ttl = raw['taintTtlMinutes'] ?? DEFAULT_POLICY.taintTtlMinutes;
+  if (!Number.isSafeInteger(ttl) || (ttl as number) < 1 || (ttl as number) > MAX_TTL_MINUTES) fail('taintTtlMinutes', `an integer from 1 to ${MAX_TTL_MINUTES}`);
+  if (raw['otlpHeaders'] !== undefined && raw['otlpEndpoint'] === undefined) fail('otlpHeaders', 'used together with "otlpEndpoint"');
   const blockedTools = strings(raw['blockedTools'], 'blockedTools');
   const allowedUnsafeTools = strings(raw['allowedUnsafeTools'], 'allowedUnsafeTools');
   const both = blockedTools.find((tool) => allowedUnsafeTools.includes(tool));
@@ -186,7 +210,10 @@ export function parsePolicy(value: unknown): Policy {
     blockedActions: actionPatterns(raw['blockedActions'], 'blockedActions'),
     requireApprovalPatterns: actionPatterns(raw['requireApprovalPatterns'], 'requireApprovalPatterns'),
     maxToolOutputBytes: max as number,
+    taintTtlMinutes: ttl as number,
     ...(raw['webhook'] === undefined ? {} : { webhook: parseWebhook(raw['webhook']) }),
+    ...(raw['otlpEndpoint'] === undefined ? {} : { otlpEndpoint: parseOtlpEndpoint(raw['otlpEndpoint']) }),
+    ...(raw['otlpHeaders'] === undefined ? {} : { otlpHeaders: headerMap(raw['otlpHeaders'], 'otlpHeaders') }),
   };
 }
 
@@ -217,8 +244,11 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
     allowedUnsafeTools: file.allowedUnsafeTools.some((tool) => !base.allowedUnsafeTools.includes(tool)),
     allowedSecrets: file.allowedSecrets.some((kind) => !base.allowedSecrets.includes(kind)),
     maxToolOutputBytes: file.maxToolOutputBytes > base.maxToolOutputBytes,
-    // It would send audit events to an address the user never chose.
+    taintTtlMinutes: file.taintTtlMinutes < Math.min(base.taintTtlMinutes, DEFAULT_POLICY.taintTtlMinutes),
+    // These would send audit events to an address the user never chose.
     webhook: file.webhook !== undefined,
+    otlpEndpoint: file.otlpEndpoint !== undefined,
+    otlpHeaders: file.otlpHeaders !== undefined,
   };
   return {
     policy: {
@@ -231,6 +261,7 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
       blockedActions: union(base.blockedActions, file.blockedActions),
       requireApprovalPatterns: union(base.requireApprovalPatterns, file.requireApprovalPatterns),
       maxToolOutputBytes: Math.min(base.maxToolOutputBytes, file.maxToolOutputBytes),
+      taintTtlMinutes: Math.max(base.taintTtlMinutes, file.taintTtlMinutes),
     },
     ignored: (Object.keys(loosens) as (keyof Policy)[]).filter((field) => loosens[field]),
   };

@@ -1,7 +1,7 @@
 // Protects a browser over its DevTools endpoint, next to whatever other clients are connected to it.
 import { originOf, type EgressBlock, type TaintWall, type TaintWallOptions } from '@domveil/core';
 import { connectCdp, type CdpEvent, type Params } from './cdpConnection.js';
-import { parseReport, REPORT_BINDING, type StrippedCounts } from './domReport.js';
+import { parseReport, REPORT_BINDING, type Stripped } from './domReport.js';
 import { bodyOf, type BlockedEgress } from './egressWall.js';
 import { WORLD } from './scriptlessFrames.js';
 import { createSocketPolicy, type SocketPolicy } from './socketPolicy.js';
@@ -24,7 +24,8 @@ export interface GuardianOptions {
   /** False only reports. */
   readonly enforce: boolean;
   readonly onBlock: (blocked: BlockedEgress) => void;
-  readonly onStripped: (counts: StrippedCounts) => void;
+  /** `origin` is that of the page, if it has one. */
+  readonly onStripped: (stripped: Stripped, origin?: string) => void;
   /** Whether a client might be holding new pages to set them up before they run. */
   readonly clientsHold: () => boolean;
 }
@@ -247,6 +248,12 @@ export async function createGuardian(options: GuardianOptions): Promise<Guardian
     return parent === undefined ? id : topFrame(parent);
   };
 
+  /** Origin of the page that a target belongs to. */
+  function pageOrigin(targetId: string): string | undefined {
+    const url = documentUrl(topFrame(targetId));
+    return url !== undefined && URL.canParse(url) ? (originOf(url) ?? undefined) : undefined;
+  }
+
   // --- Taint ---
 
   async function observe(url: string, targetId: string, sendsCredentials = false): Promise<void> {
@@ -371,10 +378,10 @@ export async function createGuardian(options: GuardianOptions): Promise<Guardian
   function onBinding({ name, payload }: { readonly name: string; readonly payload: string }, target: Target | undefined): void {
     if (!target || target.reportsLeft <= 0) return;
     if (name === REPORT_BINDING) {
-      const counts = parseReport(payload);
-      if (!counts) return;
+      const stripped = parseReport(payload);
+      if (!stripped) return;
       target.reportsLeft -= 1;
-      onStripped(counts);
+      onStripped(stripped, pageOrigin(target.info.targetId));
     } else if (name === SOCKET_BINDING && URL.canParse(payload)) {
       target.reportsLeft -= 1;
       onBlock({ action: 'block', reason: 'cross-origin-write', destination: originOf(payload) ?? 'unknown', method: 'WEBSOCKET' });
@@ -427,10 +434,7 @@ export async function createGuardian(options: GuardianOptions): Promise<Guardian
     },
     claim: (targetId) => void claims.set(targetId, 'held'),
     release: (targetId) => void claims.set(targetId, 'released'),
-    originOf(targetId) {
-      const url = documentUrl(topFrame(targetId));
-      return url !== undefined && URL.canParse(url) ? (originOf(url) ?? undefined) : undefined;
-    },
+    originOf: pageOrigin,
     close: () => cdp.close(),
     closed: cdp.closed,
   };

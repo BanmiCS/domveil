@@ -338,13 +338,16 @@ it('server-initiated messages are scrubbed too', () => {
 });
 
 it('parseReport accepts known categories and sane counts only', () => {
-  expect(parseReport('{"transparent":2,"webmcp-tool":1}')).toEqual({ transparent: 2, 'webmcp-tool': 1 });
-  expect(parseReport(`{"transparent":1,"${HOSTILE}":1,"comment":-1,"clipped":1e9,"unicode":"4231","__proto__":1}`)).toEqual({ transparent: 1 });
+  expect(parseReport('{"transparent":2,"webmcp-tool":1}')).toEqual({ counts: { transparent: 2, 'webmcp-tool': 1 }, instructions: 0 });
+  expect(parseReport('{"comment":3,"instructions":2}')).toEqual({ counts: { comment: 3 }, instructions: 2 });
+  expect(parseReport('{"comment":3,"instructions":"2"}')).toEqual({ counts: { comment: 3 }, instructions: 0 });
+  expect(parseReport('{"instructions":2}')).toBeNull();
+  expect(parseReport(`{"transparent":1,"${HOSTILE}":1,"comment":-1,"clipped":1e9,"unicode":"4231","__proto__":1}`)).toEqual({ counts: { transparent: 1 }, instructions: 0 });
   for (const bad of ['', '{', 'null', '7', '[]', '{}']) expect(parseReport(bad)).toBeNull();
 });
 
 describe('webhook', () => {
-  const entry = (fields: object = {}): AuditEntry => ({ ts: '2026-12-30T10:00:00.000Z', session: 'b7e1c7c0-6f5f-4d0e-8a53-0a3d1f1f9d11', event: 'x', severity: 'block', ...fields });
+  const entry = (fields: object = {}): AuditEntry => ({ ts: '2026-12-30T10:00:00.000Z', session: 'b7e1c7c0-6f5f-4d0e-8a53-0a3d1f1f9d11', event: 'x', severity: 'block', owasp: [], ...fields });
 
   it('redacts anything that could be a secret, and nothing it needs', () => {
     const redacted = redactEntry(
@@ -432,6 +435,8 @@ describe('report', () => {
       blockedTools: { 'evil [2J Sessions 0': 1 },
       taintedOrigins: { [BANK]: 2 },
       loggedOnly: { 'egress-blocked': 1 },
+      // Logged-only events count here too: they are attacks, whatever became of them.
+      owasp: { ASI01: 2, ASI02: 3 },
       invalidLines: 1,
     });
   });
@@ -442,6 +447,7 @@ describe('report', () => {
     const rows = text.split('\n').filter((line) => line.startsWith('  '));
     expect(new Set(rows.map((row) => row.length)).size).toBe(1);
     expect(text).toContain('1,204');
+    expect(text).toContain('OWASP Top 10 for Agentic Applications 2026 (events)\n  ASI01 Agent Goal Hijack');
   });
 
   it('parses its options', () => {

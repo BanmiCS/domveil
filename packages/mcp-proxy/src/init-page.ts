@@ -1,8 +1,8 @@
 // Loaded by `@playwright/mcp --init-page`: runs in the server process for every tab, before it navigates.
-import { combineWalls, createTaintWall } from '@domveil/core';
+import { combineWalls, createTaintWall, originOf } from '@domveil/core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { auditOnly, logEgress, openAuditLog } from './audit.js';
-import { receiveReports, type StrippedCounts } from './domReport.js';
+import { receiveReports, type Stripped } from './domReport.js';
 import { guardContext, guardRedirects, type BlockedEgress } from './egressWall.js';
 import { CONFIG_VARIABLE, type InitPageConfig } from './options.js';
 import { sanitizeText } from './sanitize.js';
@@ -14,7 +14,7 @@ const raw = process.env[CONFIG_VARIABLE];
 if (!raw) throw new Error(`${CONFIG_VARIABLE} is not set; start the server through domveil`);
 const config = JSON.parse(raw) as InitPageConfig;
 
-const audit = openAuditLog(config.auditLog, config.session, config.walls.flatMap(({ canaries = [] }) => canaries));
+const audit = openAuditLog(config.auditLog, config.session, config.walls.flatMap(({ canaries = [] }) => canaries), config.taint);
 const enforce = config.mode === 'enforce';
 const verdict = enforce ? audit : auditOnly(audit);
 
@@ -33,7 +33,10 @@ const onBlock = (blocked: BlockedEgress): boolean => {
   return !enforce;
 };
 
-const onStripped = (counts: StrippedCounts): void => audit('dom-stripped', { counts });
+const onStripped = (stripped: Stripped, url: string): void => {
+  const origin = URL.canParse(url) ? originOf(url) : null;
+  audit('dom-stripped', { ...stripped, ...(origin === null ? {} : { origin }) });
+};
 
 const guarded = new WeakMap<Browser | BrowserContext, Promise<void>>();
 

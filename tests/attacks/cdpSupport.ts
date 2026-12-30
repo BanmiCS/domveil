@@ -4,9 +4,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { chromium } from '@playwright/test';
 
 export const DOMVEIL_CLI = fileURLToPath(new URL('../../packages/mcp-proxy/dist/cli.js', import.meta.url));
+
+/** What an MCP client passes on, with a taint record that is not the user's own. */
+export function testEnvironment(): Record<string, string> {
+  const taintFile = process.env['DOMVEIL_TAINT_FILE'];
+  if (!taintFile) throw new Error('DOMVEIL_TAINT_FILE must be set, so that nothing writes to ~/.domveil');
+  return { ...getDefaultEnvironment(), DOMVEIL_TAINT_FILE: taintFile };
+}
 
 export interface Running {
   /** Address of the DevTools endpoint. */

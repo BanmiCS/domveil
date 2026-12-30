@@ -9,7 +9,7 @@ export interface FlagRules {
 }
 
 /** Settings of `resolveSettings`, which every subcommand takes. */
-export const SETTING_FLAGS: readonly string[] = ['policy', 'audit-log', 'sensitive-origins', 'trusted-origins', 'webhook'].map((name) => `--domveil-${name}`);
+export const SETTING_FLAGS: readonly string[] = ['policy', 'audit-log', 'sensitive-origins', 'trusted-origins', 'webhook', 'otlp', 'taint-file'].map((name) => `--domveil-${name}`);
 
 /** Takes `--flag value` and `--flag=value`. */
 export function readFlags(args: readonly string[], { values, switches = new Set(), command }: FlagRules): Map<string, string> {

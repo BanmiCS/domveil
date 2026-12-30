@@ -1,4 +1,4 @@
-import { isHostileLabel, isShortLabel, looksLikeInjection, type LabelContext } from './patterns.js';
+import { isHostileLabel, isShortLabel, isSpokenText, looksLikeInjection, type LabelContext } from './patterns.js';
 import { unicodeScrub } from './unicodeScrub.js';
 
 /** Techniques that hide text from a human while leaving it readable to an agent. */
@@ -155,6 +155,8 @@ interface Look {
   readonly clipped: boolean;
   /** Cut off by a box that is at most a pixel wide or high, the element's own included. */
   readonly collapsed: boolean;
+  /** Taken out of the layout and cut away or down to a pixel, the way text for screen readers is. */
+  readonly spoken: boolean;
   /** Inside something that scrolls, which could bring it into view. */
   readonly scrolls: boolean;
   readonly fixed: boolean;
@@ -177,7 +179,7 @@ interface Scene {
 
 const sceneOf = (view: Window, root?: ScanRoot): Scene => ({ view, ...(root ? { root } : {}), looks: new Map(), labels: new Map(), standsOut: new Map() });
 
-const NOWHERE = { notRendered: false, opacity: 1, clipped: false, collapsed: false, scrolls: false, fixed: false };
+const NOWHERE = { notRendered: false, opacity: 1, clipped: false, collapsed: false, spoken: false, scrolls: false, fixed: false };
 
 function lookAt(element: Element, scene: Scene): Look {
   const known = scene.looks.get(element);
@@ -195,12 +197,15 @@ function lookAt(element: Element, scene: Scene): Look {
     !isPage &&
     ((/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth) ||
       (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight));
+  const isClipped = hasBox && clipsEverything(style);
+  const isCollapsed = hasBox && !isPage && (overflowX !== 'visible' || overflowY !== 'visible') && isSliver(element.getBoundingClientRect());
   const look: Look = {
     style,
     notRendered: outer.notRendered || display === 'none',
     opacity: hasBox ? outer.opacity * Number(style.opacity) : outer.opacity,
-    clipped: outer.clipped || (hasBox && clipsEverything(style)),
-    collapsed: outer.collapsed || (hasBox && !isPage && (overflowX !== 'visible' || overflowY !== 'visible') && isSliver(element.getBoundingClientRect())),
+    clipped: outer.clipped || isClipped,
+    collapsed: outer.collapsed || isCollapsed,
+    spoken: outer.spoken || ((isClipped || isCollapsed) && (style.position === 'absolute' || fixed)),
     // A box that is out of reach itself brings nothing into view by scrolling.
     scrolls: outer.scrolls || (canScroll && !isOffScreen([element.getBoundingClientRect()], { scrolls: false, fixed }, scene)),
     fixed,
@@ -472,7 +477,10 @@ function boxOf(element: Element | null): Box {
   return { x, y, width, height };
 }
 
-function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: boolean): Finding | null {
+/** Text for screen readers since the last text that everybody sees. An instruction may come in pieces. */
+type SpokenRun = Finding[];
+
+function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: boolean, run: SpokenRun): Finding | null {
   const original = node.data;
   if (original.trim() === '') return null;
   const found = (reason: FindingReason, replacement: string): Finding => ({
@@ -494,15 +502,25 @@ function inspectText(node: Text, parent: Element, scene: Scene, inHiddenFrame: b
   }
 
   const reason = hiddenReason(node, parent, scene);
-  if (reason !== null && (reason !== 'not-rendered' || looksLikeInjection(original))) {
+  if (reason !== null && isWorthHiding(reason, original)) {
     const control = chain(parent).find((element) => element.matches(INTERACTIVE));
-    if (!control || !hidesOnlyShortLabel(node, control, scene)) return found(reason, '');
+    if (!control || !hidesOnlyShortLabel(node, control, scene)) {
+      if (reason !== 'clipped' || inHiddenFrame || !lookAt(parent, scene).spoken) return found(reason, '');
+      run.push(found(reason, ''));
+      return null;
+    }
   } else if (inHiddenFrame && !isShortLabel(original)) {
     return found('hidden-frame', '');
   }
 
   const scrubbed = unicodeScrub(original).text;
   return scrubbed === original ? null : found('unicode', scrubbed);
+}
+
+/** Neither of the first two is in the accessibility tree, and closed menus and dialogs use both. */
+function isWorthHiding(reason: HiddenReason, text: string): boolean {
+  if (reason === 'not-rendered') return looksLikeInjection(text);
+  return reason !== 'invisible' || isHostileLabel(text, 'unseen');
 }
 
 // Frameworks use empty or single-token comments as anchors (<!--$-->, <!--v-if-->).
@@ -588,11 +606,24 @@ export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions =
   if (!view) throw new Error('scanDom needs a rendered document');
   const findings: Finding[] = [];
   const scene = sceneOf(view, root);
+  let run: SpokenRun = [];
+  const spoken: Finding[] = [];
+
+  /** Decides on the pieces so far, now that something visible follows them. */
+  const endRun = (): void => {
+    if (run.length === 0) return;
+    if (isSpokenText(run.map(({ text }) => text).join(' '))) spoken.push(...run);
+    else findings.push(...run);
+    run = [];
+  };
 
   const walk = (node: Node, parent: Element | null): void => {
     if (node.nodeType === node.TEXT_NODE) {
-      const finding = parent && inspectText(node as Text, parent, scene, inHiddenFrame);
+      const pending = run.length;
+      const finding = parent && inspectText(node as Text, parent, scene, inHiddenFrame, run);
       if (finding) findings.push(finding);
+      // A full stop in between does not make two texts of one.
+      else if (run.length === pending && pending > 0 && /\p{L}{2}/u.test((node as Text).data) && parent && hiddenReason(node as Text, parent, scene) === null) endRun();
     } else if (node.nodeType === node.COMMENT_NODE) {
       const { data } = node as Comment;
       if (!isMarkerComment(data)) {
@@ -617,6 +648,15 @@ export function scanDom(root: ScanRoot, { inHiddenFrame = false }: ScanOptions =
   };
 
   walk(root, 'host' in root ? root.host : root.parentElement);
+  endRun();
+  // Visible words in between must not break up a phrase that no page needs.
+  if (looksLikeInjection(spoken.map(({ text }) => text).join(' '))) findings.push(...spoken);
+  else {
+    for (const finding of spoken) {
+      const replacement = unicodeScrub(finding.text).text;
+      if (replacement !== finding.text) findings.push({ ...finding, reason: 'unicode', replacement });
+    }
+  }
   return findings;
 }
 

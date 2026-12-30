@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { build, defaultClientConditions, defaultServerConditions } from 'vite';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const shared = { root, configFile: false, logLevel: 'warn' };
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const shared = { root, configFile: false, logLevel: 'warn', define: { __DOMVEIL_VERSION__: JSON.stringify(version) } };
 const SOURCE_CONDITION = 'domveil-source';
 
 /** ws tries these native addons and does without them. A bundle cannot look for packages, so they fail right away. */
@@ -35,6 +36,25 @@ const node = await build({
   },
 });
 
+// A file of its own: `domveil protect` copies it to where no package manager cleans up.
+const hook = await build({
+  ...shared,
+  resolve: { conditions: [SOURCE_CONDITION, ...defaultServerConditions] },
+  ssr: { noExternal: true, target: 'node', resolve: { conditions: [SOURCE_CONDITION, ...defaultServerConditions] } },
+  build: {
+    ssr: true,
+    target: 'node20',
+    minify: false,
+    emptyOutDir: false,
+    rolldownOptions: {
+      input: { 'domveil-hook': 'src/domveil-hook.ts' },
+      // Named so that it is a module in any directory, whatever a package.json further up says.
+      output: { format: 'es', entryFileNames: '[name].mjs' },
+    },
+  },
+});
+if (hook.output.length !== 1) throw new Error('the hook must be a single file');
+
 const forBrowser = (name) =>
   build({
     ...shared,
@@ -48,7 +68,7 @@ const forBrowser = (name) =>
   });
 const browser = await Promise.all(['init-script', 'frame-script'].map(forBrowser));
 
-const chunks = [node, browser].flat(2).flatMap(({ output }) => output).filter(({ type }) => type === 'chunk');
+const chunks = [node, hook, browser].flat(2).flatMap(({ output }) => output).filter(({ type }) => type === 'chunk');
 const own = new Set(chunks.map(({ fileName }) => fileName));
 const unresolved = chunks.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]).filter((id) => !own.has(id) && !isBuiltin(id));
 if (unresolved.length > 0) throw new Error(`the bundle is not standalone, it imports ${unresolved.join(', ')}`);

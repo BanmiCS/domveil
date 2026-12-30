@@ -106,7 +106,7 @@ export async function startCdpProxy(options: CdpOptions, audit: Audit, scripts: 
     enforce,
     ...(enforce ? { scripts } : {}),
     onBlock: (blocked) => logEgress(verdict, blocked),
-    onStripped: (counts) => audit('dom-stripped', { counts }),
+    onStripped: (stripped, origin) => audit('dom-stripped', { ...stripped, ...(origin === undefined ? {} : { origin }) }),
     clientsHold: () => holding.size > 0,
   });
 

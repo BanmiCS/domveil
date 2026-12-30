@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defaultClientConditions, defaultServerConditions } from 'vite';
 import { defineConfig } from 'vitest/config';
 
@@ -9,6 +11,8 @@ export default defineConfig({
   ssr: { resolve: { conditions: [SOURCE_CONDITION, ...defaultServerConditions] } },
   test: {
     environment: 'node',
+    // Nothing under test may touch the user's own record.
+    env: { DOMVEIL_TAINT_FILE: join(tmpdir(), `domveil-test-${process.pid}`, 'taint-state.json') },
     include: ['packages/*/test/**/*.test.ts', 'tests/unit/**/*.test.ts'],
   },
 });

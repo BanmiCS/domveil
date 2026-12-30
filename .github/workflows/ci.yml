@@ -53,7 +53,9 @@ jobs:
 
       - run: pnpm typecheck
 
-      # "pnpm test" is test:unit followed by test:attacks; split so the attack suite runs once.
+      # "pnpm test" is these three in a row; split so that a failure is easier to find.
       - run: pnpm test:unit
 
       - run: pnpm test:attacks
+
+      - run: pnpm test:compat

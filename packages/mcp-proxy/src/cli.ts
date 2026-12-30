@@ -4,13 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { combineWalls, createTaintWall, type TaintWall } from '@domveil/core';
-import { auditOnly, openAuditLog, type Audit } from './audit.js';
+import { auditOnly, type Audit } from './audit.js';
 import { runPublicBench } from './benchPublic.js';
 import { CDP_USAGE, parseCdpOptions, type CdpOptions } from './cdpOptions.js';
 import { startCdpProxy } from './cdpProxy.js';
 import { HTTP_USAGE, parseHttpOptions, type HttpOptions } from './httpOptions.js';
 import { startHttpProxy } from './httpProxy.js';
 import { createFilter } from './filter.js';
+import { HOOK_USAGE, runHook } from './hook.js';
 import { initScriptPath } from './index.js';
 import { frameScriptPath } from './scriptlessFrames.js';
 import { writeStarterPolicy } from './init.js';
@@ -18,52 +19,31 @@ import { onLine } from './lines.js';
 import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, serverCommand, upstreamCommand, USAGE, type CliOptions, type InitPageConfig, type Settings } from './options.js';
 import { createPins, DEFAULT_PINS, parsePinsArgs, PINS_USAGE, type Pins } from './pins.js';
 import { runPins } from './pinsReport.js';
+import { parseProtectArgs, PROTECT_USAGE, runProtect } from './protect.js';
 import { parseReportArgs, printReport } from './report.js';
 import { parseScanArgs, runScan, SCAN_USAGE } from './scan.js';
 import { commandId, urlId } from './serverId.js';
+import { openSession, type Session } from './session.js';
 import { printable } from './table.js';
+import { parseTaintArgs, runTaint, TAINT_USAGE } from './taintFile.js';
 import { createUrlGuard, type UrlGuard } from './urlGuard.js';
-import { createWebhook, followLog } from './webhook.js';
+import { VERSION } from './version.js';
 
 /** MCP clients kill a server that takes much longer than this to exit. */
-const WEBHOOK_DEADLINE_MS = 1500;
-
-function version(): string {
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-  return manifest.version;
-}
+const DELIVERY_DEADLINE_MS = 1500;
 
 const notice = (text: string): void => console.error(`domveil: ${text}`);
 
-interface Session {
-  readonly id: string;
-  readonly audit: Audit;
-  /** Gives the webhook a last chance to deliver. */
-  end(): void;
-}
-
-/** Opens the log and the webhook, and says which policy is in force. */
-function openSession({ auditLog, policy, policyPath, ignoredFields }: Settings): Session {
-  const session = randomUUID();
-  const audit = openAuditLog(auditLog, session, policy.canaries);
-  const webhook = policy.webhook && createWebhook(policy.webhook);
-  const follower = webhook && followLog(auditLog, session, webhook.push);
-
+/** Opens the log and says which policy is in force. */
+function start(settings: Settings): Session {
+  const { policy, policyPath, ignoredFields } = settings;
+  const session = openSession(settings, randomUUID());
   if (policyPath) notice(`policy: ${policyPath}`);
   if (ignoredFields.length > 0) {
     notice(`WARNING: ignored ${ignoredFields.join(', ')} in it: a policy found by itself can only tighten protection. If you trust the file, pass --domveil-policy=${POLICY_FILE}`);
   }
   if (policy.mode === 'audit') notice('audit mode: threats are logged, not blocked');
-  return {
-    id: session,
-    audit,
-    end() {
-      follower?.stop();
-      void webhook?.close(WEBHOOK_DEADLINE_MS).then(({ sent, failed, dropped }) => {
-        if (failed + dropped > 0) audit('webhook-failed', { sent, failed, dropped });
-      });
-    },
-  };
+  return session;
 }
 
 /** The first entry of every session. */
@@ -104,7 +84,7 @@ function openEgress({ walls, policy }: Settings, allowUnsafeTools: boolean, audi
 
 async function runHttp(options: HttpOptions): Promise<void> {
   const { upstream, policy } = options;
-  const { audit, end } = openSession(options);
+  const { audit, end } = start(options);
   const isLocal = /^(?:localhost|127\.[\d.]+|\[::1\])$/.test(upstream.hostname);
   if (upstream.protocol === 'http:' && !isLocal) notice(`WARNING: ${upstream.origin} is not encrypted, so tokens and data can be read on the way`);
   const proxy = await startHttpProxy(options, {
@@ -119,14 +99,14 @@ async function runHttp(options: HttpOptions): Promise<void> {
     process.off('SIGTERM', stop);
     await proxy.close();
     audit('stop');
-    end();
+    void end(DELIVERY_DEADLINE_MS);
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }
 
 async function runCdp(options: CdpOptions): Promise<void> {
-  const { audit, end } = openSession(options);
+  const { audit, end } = start(options);
   const proxy = await startCdpProxy(options, audit, {
     page: readFileSync(initScriptPath, 'utf8'),
     scriptless: readFileSync(frameScriptPath, 'utf8'),
@@ -142,15 +122,15 @@ async function runCdp(options: CdpOptions): Promise<void> {
   process.on('SIGTERM', stop);
   const asked = await proxy.ended;
   audit('stop');
-  end();
+  void end(DELIVERY_DEADLINE_MS);
   if (stopping || asked) return;
   notice('the browser closed the connection');
   process.exitCode = 1;
 }
 
 function run(options: CliOptions): void {
-  const { id: session, audit, end } = openSession(options);
-  const { auditLog, preset, policy, walls, allowUnsafeTools } = options;
+  const { id: session, audit, end } = start(options);
+  const { auditLog, taint, preset, policy, walls, allowUnsafeTools } = options;
   const { mode, sensitiveOrigins } = policy;
   if (preset !== 'playwright' && sensitiveOrigins.length === 0) {
     notice(`with ${preset} servers only sensitiveOrigins can taint a session, and none are set, so only blockedOrigins restrict where data can go`);
@@ -164,7 +144,7 @@ function run(options: CliOptions): void {
     initScript: initScriptPath,
     initPage: fileURLToPath(new URL('./init-page.js', import.meta.url)),
   });
-  const config: InitPageConfig = { auditLog, session, mode, walls };
+  const config: InitPageConfig = { auditLog, taint, session, mode, walls };
   const child = spawn(command!, args, {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: preset === 'playwright' ? { ...process.env, [CONFIG_VARIABLE]: JSON.stringify(config) } : process.env,
@@ -203,7 +183,7 @@ function run(options: CliOptions): void {
     audit('stop', { code, signal });
     process.stdin.destroy();
     process.exitCode ||= code ?? 1;
-    end();
+    void end(DELIVERY_DEADLINE_MS);
   });
 }
 
@@ -216,22 +196,35 @@ function init(args: readonly string[]): void {
 
 const HELP: ReadonlyMap<string, string> = new Map([
   ['cdp', CDP_USAGE],
+  ['hook', HOOK_USAGE],
   ['http', HTTP_USAGE],
   ['pins', PINS_USAGE],
+  ['protect', PROTECT_USAGE],
   ['scan', SCAN_USAGE],
+  ['taint', TAINT_USAGE],
 ]);
 
 async function main(args: readonly string[]): Promise<void> {
+  // First, because it answers in its own way even when its options are wrong.
+  if (args[0] === 'hook') {
+    await runHook(args.slice(1)).catch((error: unknown) => {
+      process.exitCode = 2;
+      notice(error instanceof Error ? error.message : String(error));
+    });
+    return;
+  }
   // Anything after "--" belongs to the wrapped server.
   const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
   if (own.includes('--help') || own.includes('-h')) console.log(HELP.get(own[0] ?? '') ?? USAGE);
-  else if (own.includes('--version')) console.log(version());
+  else if (own.includes('--version')) console.log(VERSION);
   else if (own[0] === 'init') init(own.slice(1));
   else if (own[0] === 'report') process.exitCode = (await printReport(parseReportArgs(own.slice(1)))) ? 0 : 1;
   else if (own[0] === 'cdp') await runCdp(parseCdpOptions(args.slice(1)));
   else if (own[0] === 'http') await runHttp(parseHttpOptions(args.slice(1)));
   else if (own[0] === 'pins') runPins(parsePinsArgs(own.slice(1)));
   else if (own[0] === 'scan') runScan(parseScanArgs(own.slice(1)));
+  else if (own[0] === 'protect') runProtect(parseProtectArgs(own.slice(1)));
+  else if (own[0] === 'taint') runTaint(parseTaintArgs(own.slice(1)));
   else if (own[0] === 'bench-public') process.exitCode = await runPublicBench(own.slice(1));
   else run(parseOptions(args, process.env));
 }

@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { expect, test as base } from '@playwright/test';
-import { DOMVEIL_CLI, readAudit } from './cdpSupport.js';
+import { DOMVEIL_CLI, readAudit, testEnvironment } from './cdpSupport.js';
 
 const MOCK_SERVER = fileURLToPath(new URL('../fixtures/mock-rug-pull-server.mjs', import.meta.url));
 const SCAN_CONFIG = fileURLToPath(new URL('../fixtures/scan-config.json', import.meta.url));
@@ -26,7 +26,7 @@ const test = base.extend<{ connect: (options?: Options) => Promise<Client> }>({
           command: process.execPath,
           args: [DOMVEIL_CLI, `--domveil-audit-log=${info.outputPath('audit.jsonl')}`, `--domveil-pins=${info.outputPath('pins.json')}`, ...args, '--', process.execPath, MOCK_SERVER],
           cwd: info.outputPath(),
-          env: { ...getDefaultEnvironment(), MOCK_CALLS: info.outputPath('calls.jsonl'), ...(turned ? { MOCK_TURNED: '1' } : {}) },
+          env: { ...testEnvironment(), MOCK_CALLS: info.outputPath('calls.jsonl'), ...(turned ? { MOCK_TURNED: '1' } : {}) },
           stderr: 'ignore',
         }),
       );
@@ -83,7 +83,7 @@ test('--domveil-no-pin turns it off, and a broken pin file stops the start', asy
       command: process.execPath,
       args: [DOMVEIL_CLI, `--domveil-audit-log=${info.outputPath('audit.jsonl')}`, '--domveil-no-pin', '--', process.execPath, MOCK_SERVER],
       cwd: info.outputPath(),
-      env: { ...getDefaultEnvironment(), HOME: info.outputPath(), MOCK_CALLS: info.outputPath('calls.jsonl') },
+      env: { ...testEnvironment(), HOME: info.outputPath(), MOCK_CALLS: info.outputPath('calls.jsonl') },
       stderr: 'ignore',
     }),
   );

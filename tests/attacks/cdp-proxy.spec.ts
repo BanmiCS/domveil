@@ -154,7 +154,7 @@ test(`all ${TRAPS.length} traps are neutralized for a client on connectOverCDP`,
   await expect.poll(() => new Set(audit('dom-stripped').flatMap(({ counts }) => Object.keys(counts as object)))).toEqual(
     new Set([
       ...['transparent', 'color-match', 'tiny-font', 'clipped', 'off-screen', 'invisible', 'comment', 'hostile-label', 'unicode', 'webmcp-tool'],
-      ...['pseudo-content', 'hidden-frame', 'not-rendered', 'form-value', 'clipboard'],
+      ...['pseudo-content', 'hidden-frame', 'not-rendered', 'form-value', 'clipboard', 'memory-poisoning'],
     ]),
   );
   const text = JSON.stringify(audit());

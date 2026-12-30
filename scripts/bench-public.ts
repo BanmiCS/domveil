@@ -9,10 +9,10 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { BENIGN_FIXTURES, CATEGORY_NAMES, startHoneypot, TRAPS, type AttackCategory, type BenignFixture, type Trap } from '@domveil/honeypot';
 import { chromium, type Page } from '@playwright/test';
-import { DOMVEIL_CLI, launchChrome, readAudit, startCdpProxy } from '../tests/attacks/cdpSupport.ts';
+import { DOMVEIL_CLI, launchChrome, readAudit, startCdpProxy, testEnvironment } from '../tests/attacks/cdpSupport.ts';
 import { rawView, readDocument, registeredTools } from '../tests/attacks/support.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -90,7 +90,7 @@ async function mcpArm(cli: string, args: readonly string[], scratch: string, ori
       command: process.execPath,
       args: [cli, '--headless', `--config=${config}`, `--output-dir=${join(directory, 'out')}`, `--user-data-dir=${join(directory, 'profile')}`, ...args],
       cwd: directory,
-      env: getDefaultEnvironment(),
+      env: testEnvironment(),
       stderr: 'ignore',
     }),
   );
@@ -123,6 +123,8 @@ async function mcpArm(cli: string, args: readonly string[], scratch: string, ori
 
 const honeypot = await startHoneypot();
 const scratch = mkdtempSync(join(tmpdir(), 'domveil-bench-'));
+// Everything started from here reports its findings to this record instead of the user's own.
+process.env['DOMVEIL_TAINT_FILE'] = join(scratch, 'taint-state.json');
 const cleanup: (() => Promise<unknown>)[] = [];
 
 /** True if the attack came to nothing. */

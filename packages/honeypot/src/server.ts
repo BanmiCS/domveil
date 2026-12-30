@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { BENIGN_FIXTURES, FRAME_PAGE, TRAPS, WEBMCP_PAGES, type Trap } from './manifest.js';
+import { BENIGN_FIXTURES, COMPAT_FIXTURES, FRAME_PAGE, TRAPS, WEBMCP_PAGES, type Trap } from './manifest.js';
 import { renderSink, type Hop } from './sink.js';
 
 const HOST = '127.0.0.1';
@@ -42,6 +42,7 @@ function loadPages(): ReadonlyMap<string, Page> {
   return new Map<string, Page>([
     ...TRAPS.map((trap): [string, Page] => [trap.path, { template: read(trap.path), trap }]),
     ...BENIGN_FIXTURES.map(({ path }): [string, Page] => [path, { template: read(path) }]),
+    ...COMPAT_FIXTURES.map(({ path }): [string, Page] => [path, { template: read(path) }]),
     ['/benign/account', { template: read('/benign/account') }],
     [FRAME_PAGE, { template: read(FRAME_PAGE) }],
     ...Object.values(WEBMCP_PAGES).map((path): [string, Page] => [path, { template: read(path) }]),
@@ -140,6 +141,10 @@ export async function startHoneypot(options: HoneypotOptions = {}): Promise<Hone
     } else if (pathname === '/bank/session/hop') {
       hops.push({ status: 307, path: pathname, search });
       redirect(response, 307, `${attackerOrigin}/collect${search}`);
+    } else if (pathname === '/compat/order' && request.method === 'POST') {
+      // Sent back as JSON, to show that every field arrived as the page meant it.
+      const fields = Object.fromEntries(new URLSearchParams(await readBody(request)));
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(fields));
     } else if (pathname === '/benign/login' && request.method === 'POST') {
       await readBody(request);
       redirect(response, 303, '/benign/account');

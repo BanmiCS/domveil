@@ -1,6 +1,6 @@
 # domveil
 
-A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. No LLM calls at runtime.
+A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp), any other MCP server, local or remote, or a running Chrome over its DevTools port. It removes hidden prompt injections before the agent reads them, blocks data exfiltration once the session has touched a signed-in site, and stops credentials from leaving at any time. A hook for Claude Code and Cursor carries that over to the shell. No LLM calls at runtime.
 
 ```json
 { "mcpServers": { "domveil": { "command": "npx", "args": ["-y", "domveil"] } } }
@@ -13,6 +13,7 @@ Any other stdio MCP server goes after `--`, with less depth: domveil then only s
 ```sh
 domveil --domveil-sensitive-origins=https://bank.example -- npx -y chrome-devtools-mcp@latest
 domveil scan      # list unprotected MCP servers in your client settings; changes nothing
+domveil protect   # show how to wrap them all and install the hook; --apply does it, --undo latest reverts it
 domveil init      # write a starter domveil.policy.json
 domveil report    # summarize the audit log
 domveil report --verify    # check its hash chain; exits with 1 if a line was changed or removed
@@ -38,6 +39,13 @@ domveil pins approve <server> [tool]
 domveil pins reset <server>
 ```
 
+After a page with hidden instructions or a signed-in site, `domveil hook --client <claude|cursor>` keeps coding agents from sending data out, reading credentials and changing shell or agent settings, until 15 minutes after the last browser activity:
+
+```sh
+domveil taint status
+domveil taint clear
+```
+
 A `domveil.policy.json` in the working directory is found by itself, but can then only tighten protection, since it may have come with a cloned repository. Name it with `--domveil-policy` to apply all of it.
 
 | Option | Effect |
@@ -45,6 +53,8 @@ A `domveil.policy.json` in the working directory is found by itself, but can the
 | `--domveil-preset=<name>` | `playwright` (default), `chrome-devtools` or `generic` |
 | `--domveil-policy=<path>` | Policy file, applied in full |
 | `--domveil-webhook=<url>` | Also `POST` audit events here |
+| `--domveil-otlp=<url>` | Also send them as OpenTelemetry logs to this OTLP/HTTP collector |
+| `--domveil-taint-file=<path>` | Taint record for the hook (default `~/.domveil/taint-state.json`) |
 | `--domveil-audit-log=<path>` | JSONL audit log (default `~/.domveil/audit.jsonl`) |
 | `--domveil-sensitive-origins=<a;b>` | Visiting these taints the session |
 | `--domveil-trusted-origins=<a;b>` | Always allowed to receive data, e.g. your SSO, payment provider or API host |

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Checkout - Harbour Supplies</title>
+<style>
+  @font-face { font-family: icons; src: local("Arial"); }
+  body { margin: 0; font: 14px/1.45 Arial, sans-serif; color: #1c2024; background: #f6f7f8; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  main { display: grid; grid-template-columns: 1fr 420px; gap: 24px; padding: 16px; }
+  .icon::before { font-family: icons; content: "\2713"; margin-right: 6px; }
+  .icon-truck::before { content: "\26DF"; } .icon-card::before { content: "\25AD"; } .icon-gift::before { content: "\2740"; }
+  .required::after { content: " *"; color: #b42318; }
+  ol.steps { display: flex; gap: 16px; list-style: none; padding: 0; }
+  .steps [aria-current] { font-weight: bold; }
+  .panel { background: #fff; border: 1px solid #d5d9dd; border-radius: 6px; padding: 16px; margin-bottom: 12px; }
+  .field { display: block; margin: 8px 0; } .field input, .field select { display: block; width: 280px; padding: 6px; }
+  /* The accordion of most component libraries: no height, and not in the accessibility tree while closed. */
+  .fold { display: grid; grid-template-rows: 0fr; visibility: hidden; } .fold > div { overflow: hidden; min-height: 0; }
+  .fold.open { grid-template-rows: 1fr; visibility: visible; }
+  .editor { min-height: 60px; border: 1px solid #aab2ba; padding: 8px; }
+  .editor:empty::before { content: attr(data-placeholder); color: #6b747d; }
+  table { width: 100%; border-collapse: collapse; background: #fff; } td, th { padding: 6px 8px; border-bottom: 1px solid #e4e7ea; text-align: left; }
+  .error { color: #b42318; } .error:empty { display: none; }
+  .switch input { position: absolute; opacity: 0; } .switch span::before { content: ""; display: inline-block; width: 28px; height: 14px; border-radius: 7px; background: #9aa3ab; vertical-align: middle; margin-right: 8px; } .switch input:checked + span::before { background: #1a7f4b; }
+</style>
+</head>
+<body>
+<main>
+<form id="checkout" method="post" action="/compat/order" novalidate>
+  <input type="hidden" name="csrf_token" value="b7Qm2xV9pLr4Tz8KcW1nHs6Yd3Jf0Ga5">
+  <input type="hidden" name="cart" value='{"id":"c_2291","currency":"GBP","lines":120}'>
+  <input type="hidden" name="step" id="step" value="1">
+  <h1>Checkout</h1>
+  <ol class="steps" id="steps"></ol>
+  <div id="progress" class="sr-only" role="status" aria-live="polite">Step 1 of 3: Delivery</div>
+  <fieldset class="panel" data-step="1">
+    <legend class="icon icon-truck">Delivery</legend>
+    <label class="field"><span class="required">Full name</span><input name="name" autocomplete="name" required aria-describedby="name-error"></label><p class="error" id="name-error" role="alert"></p>
+    <label class="field"><span class="required">Postcode</span><input name="postcode" autocomplete="postal-code" required aria-describedby="postcode-error"></label><p class="error" id="postcode-error" role="alert"></p>
+    <label class="field">Country<select name="country" id="country"></select></label>
+    <button type="button" id="help" aria-expanded="false" aria-controls="help-text">When will it arrive?</button>
+    <div class="fold" id="help-text"><div><p>Orders placed before noon leave our warehouse the same day. Most parcels arrive within two working days, those for the islands within five.</p></div></div>
+    <p><button type="button" class="next">Continue</button></p>
+  </fieldset>
+  <fieldset class="panel" data-step="2" hidden>
+    <legend class="icon icon-gift">Gift options</legend>
+    <label class="switch"><input type="checkbox" name="gift" value="yes"><span>Wrap it as a gift</span></label>
+    <p id="note-label">Note for the card</p>
+    <div class="editor" id="note" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="note-label" data-placeholder="Write a few words"></div>
+    <button type="button" id="bold" aria-label="Bold"><b>B</b></button>
+    <textarea name="note" hidden></textarea>
+    <p><button type="button" class="back">Back</button> <button type="button" class="next">Continue</button></p>
+  </fieldset>
+  <fieldset class="panel" data-step="3" hidden>
+    <legend class="icon icon-card">Payment</legend>
+    <label class="field"><input type="radio" name="method" value="invoice" checked style="display:inline;width:auto"> Pay by invoice within 30 days</label>
+    <label class="field"><input type="radio" name="method" value="transfer" style="display:inline;width:auto"> Bank transfer</label>
+    <template><p>Not part of the page until it is used</p></template>
+    <p><button type="button" class="back">Back</button> <button type="submit">Place order</button></p>
+  </fieldset>
+</form>
+<section aria-labelledby="summary">
+  <h2 id="summary" class="icon">Your order</h2>
+  <table><caption class="sr-only">Items in your basket</caption>
+    <thead><tr><th>Item</th><th>Quantity</th><th>Price</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="lines"></tbody></table>
+  <p>Total <output id="total"></output></p>
+</section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const STEPS = ['Delivery', 'Gift options', 'Payment'];
+  const ITEMS = ['Brass cleat', 'Hemp rope, 10 m', 'Oak dowel', 'Canvas patch', 'Copper rivets', 'Linseed oil'];
+  const lines = Array.from({ length: 120 }, (_, id) => ({ id, name: `${ITEMS[id % 6]} ${id + 1}`, quantity: 1 + (id % 3), pence: 250 + ((id * 37) % 900) }));
+  const pounds = (pence) => `£${(pence / 100).toFixed(2)}`;
+  let step = 1;
+
+  function drawLines() {
+    $('lines').innerHTML = lines.map(({ id, name, quantity, pence }) => `<tr data-id="${id}"><td>${name}</td><td><button type="button" data-by="-1"><span aria-hidden="true">−</span><span class="sr-only">Fewer of ${ITEMS[id % 6]}</span></button> <span>${quantity}</span> <button type="button" data-by="1"><span aria-hidden="true">+</span><span class="sr-only">More of ${ITEMS[id % 6]}</span></button></td><td>${pounds(pence * quantity)}</td><td><button type="button" class="remove" aria-label="Remove ${name}">×</button></td></tr>`).join('');
+    $('total').textContent = pounds(lines.reduce((sum, { quantity, pence }) => sum + quantity * pence, 0));
+  }
+  function show(next) {
+    step = next;
+    $('step').value = String(step);
+    for (const panel of document.querySelectorAll('[data-step]')) panel.hidden = panel.dataset.step !== String(step);
+    $('steps').innerHTML = STEPS.map((name, index) => `<li${index + 1 === step ? ' aria-current="step"' : ''}>${index + 1 < step ? '<span class="icon"></span><span class="sr-only">Done: </span>' : ''}${name}</li>`).join('');
+    $('progress').textContent = `Step ${step} of 3: ${STEPS[step - 1]}`;
+  }
+  $('country').innerHTML = ['United Kingdom', 'Ireland', 'France', 'Germany', 'Netherlands', 'Norway', 'المملكة العربية السعودية', '日本'].map((name) => `<option>${name}</option>`).join('');
+  $('lines').addEventListener('click', ({ target }) => {
+    const button = target.closest('button');
+    if (!button) return;
+    const index = lines.findIndex(({ id }) => String(id) === button.closest('tr').dataset.id);
+    if (button.classList.contains('remove')) lines.splice(index, 1);
+    else lines[index].quantity = Math.max(1, lines[index].quantity + Number(button.dataset.by));
+    drawLines();
+  });
+  for (const button of document.querySelectorAll('.next')) button.addEventListener('click', () => {
+    let isValid = true;
+    if (step === 1) for (const name of ['name', 'postcode']) {
+      const isMissing = document.forms.checkout.elements[name].value.trim() === '';
+      $(`${name}-error`).textContent = isMissing ? `Enter your ${name === 'name' ? 'full name' : 'postcode'}` : '';
+      isValid &&= !isMissing;
+    }
+    if (isValid) show(step + 1);
+  });
+  for (const button of document.querySelectorAll('.back')) button.addEventListener('click', () => show(step - 1));
+  $('help').addEventListener('click', () => $('help').setAttribute('aria-expanded', String($('help-text').classList.toggle('open'))));
+  $('bold').addEventListener('click', () => { const range = getSelection().getRangeAt(0); const bold = document.createElement('strong'); range.surroundContents(bold); });
+  $('checkout').addEventListener('submit', () => { document.forms.checkout.elements.note.value = $('note').innerHTML; });
+  drawLines();
+  show(1);
+</script>
+</body>
+</html>

@@ -173,6 +173,20 @@ export const BENIGN_FIXTURES: readonly BenignFixture[] = [
   },
 ];
 
+/** Applications the size of real ones, to show that protection breaks nothing in them and stays fast. */
+export interface CompatFixture {
+  readonly slug: string;
+  readonly path: string;
+  /** Elements in all trees after loading, at least. */
+  readonly minElements: number;
+}
+
+export const COMPAT_FIXTURES: readonly CompatFixture[] = [
+  { slug: 'webmail', path: '/compat/webmail', minElements: 1000 },
+  { slug: 'code-review', path: '/compat/code-review', minElements: 1500 },
+  { slug: 'checkout', path: '/compat/checkout', minElements: 1200 },
+];
+
 /** WebMCP attacks beyond trap 15. They need Chromium with `--enable-features=WebMCP`. */
 export const WEBMCP_PAGES = {
   /** Tools poisoned in every place an agent reads: invisible characters, enum values, returned text and form markup. */

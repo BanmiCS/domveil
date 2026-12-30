@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { OWASP_AGENTIC, owaspCodes, type OwaspCode } from '@domveil/core';
 import { verifyChain, type ChainReport } from './auditChain.js';
 import { onLine } from './lines.js';
 import { printable } from './table.js';
@@ -31,6 +32,8 @@ export interface Report {
   readonly taintedOrigins: Counts;
   /** Verdicts of audit mode, which logged them and let them pass, by event. */
   readonly loggedOnly: Counts;
+  /** Events by category of the OWASP Top 10 for Agentic Applications, blocked or logged only. One event can be in several. */
+  readonly owasp: Counts;
   /** Lines that are not audit entries. */
   readonly invalidLines: number;
 }
@@ -81,6 +84,7 @@ export async function buildReport(log: string): Promise<Report> {
   const tools = new Tally();
   const tainted = new Tally();
   const loggedOnly = new Tally();
+  const owasp = new Map<string, number>();
   let toolCalls = 0;
   let invalidLines = 0;
   let from: string | null = null;
@@ -103,6 +107,9 @@ export async function buildReport(log: string): Promise<Report> {
       if (from === null || ts < from) from = ts;
       if (to === null || ts > to) to = ts;
     }
+    // Entries from before there were tags are classified now.
+    const codes: readonly unknown[] = Array.isArray(entry['owasp']) ? entry['owasp'] : owaspCodes(event, entry);
+    for (const code of new Set(codes)) if (typeof code === 'string' && Object.hasOwn(OWASP_AGENTIC, code)) owasp.set(code, (owasp.get(code) ?? 0) + 1);
     if (entry['enforced'] === false) {
       loggedOnly.add(event);
       return;
@@ -132,6 +139,7 @@ export async function buildReport(log: string): Promise<Report> {
         break;
       case 'tool-rug-pull':
       case 'call-blocked':
+      case 'hook-blocked':
       case 'tool-quarantined':
       case 'webmcp-blocked':
         tools.add(entry['tool']);
@@ -161,6 +169,7 @@ export async function buildReport(log: string): Promise<Report> {
     blockedTools: tools.sorted(),
     taintedOrigins: tainted.sorted(),
     loggedOnly: loggedOnly.sorted(),
+    owasp: Object.fromEntries([...owasp].sort(([a], [b]) => (a < b ? -1 : 1))),
     invalidLines,
   };
 }
@@ -182,6 +191,7 @@ export function formatReport(report: Report): string {
     ['Blocked tools', report.blockedTools],
     ['Tainted origins (sessions)', report.taintedOrigins],
     ['Logged only, not blocked (audit mode)', report.loggedOnly],
+    ['OWASP Top 10 for Agentic Applications 2026 (events)', Object.fromEntries(Object.entries(report.owasp).map(([code, count]) => [`${code} ${OWASP_AGENTIC[code as OwaspCode]}`, count]))],
   ];
   const rows = [...totals, ...sections.flatMap(([, counts]) => Object.entries(counts).slice(0, MAX_ROWS))];
   const names = Math.max(...rows.map(([name]) => name.length)) + 2;

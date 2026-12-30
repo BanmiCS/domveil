@@ -21,6 +21,8 @@ Point the client at http://127.0.0.1:8787/mcp and leave its headers as they are:
   --domveil-sensitive-origins <a;b>     origins that taint the session when a tool opens them
   --domveil-trusted-origins <a;b>       origins that may always receive data
   --domveil-webhook <url>               also POST audit events here
+  --domveil-otlp <url>                  also send them as OpenTelemetry logs to this OTLP/HTTP collector
+  --domveil-taint-file <path>           taint record for domveil hook (default: ~/.domveil/taint-state.json)
 
 Clients that sign in with OAuth cannot do so through a proxy. Give them a token in a header instead.`;
 
