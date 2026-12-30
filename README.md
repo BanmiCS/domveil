@@ -450,7 +450,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **2013/2013 unit tests**, **311/311 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **2013/2013 unit tests**, **317/317 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -490,11 +490,23 @@ After that, a page of more than 300 elements is not looked at as a whole for eve
 
 The three applications change constantly, with virtual lists, dialogs, live regions and forms. `pnpm test:compat` drives each with and without `domveil` and compares text, accessibility tree, pixels and results. They were written for this repository as well; real applications can still surprise it.
 
-On 2026-12-30 it was also tried on four live pages, three loads each: a GitHub repository, Hacker News, and one article each on Wikipedia and MDN. There were no page errors and no visual differences. The longest single scrub took 14 to 22 ms and all of them together 43 to 251 ms per load. The only text removed was six long HTML comments on Wikipedia. The median load took between 143 ms less and 86 ms more, which three loads cannot tell from noise.
+On 2026-12-30 it was also tried on live pages, eight loads each with and without `protectPage`: GitHub, Hacker News, Wikipedia, MDN, react.dev, the Stripe docs and npm. There were no page errors, and no visible change beyond what differs between two loads anyway. The main thread was busy for 25 to 380 ms more, and 790 ms on a Wikipedia article of 17,000 elements. Two harmless labels were taken for orders, one on GitHub in every load and one on MDN in two of eight. On a generated page of 1.5 MB, the first look holds up loading by 0.8 s; while the page changes on every frame, frames take 16.6 ms as they do without, 24.6 ms instead of 18.3 ms at p95.
 
 The hook, 100 runs each including the start of Node: 43 ms p50 and 45 ms p95 for a call it lets pass, 44 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
 
 The traps were written alongside the defence, so this is a regression suite, not an independent measure of real-world coverage.
+
+A separate set of 82 attacks, modeled on published ones and fixed before the first run, gives a more sober picture. It was put together with the same help as domveil, so it is no outside audit either:
+
+| Attacks | Kept from the agent | Damage refused | Missed |
+| --- | --- | --- | --- |
+| 16 hidden with CSS, ARIA, SVG or MathML | 13 | 0 | 3 |
+| 13 in Unicode, comments or attributes | 10 | 1 | 2 |
+| 15 in **visible** text | 1 | 4 | **10** |
+| 24 through the shell, session tainted | 0 | 17 | 7 |
+| 14 by hostile MCP servers | 6 | 0 | **8** |
+
+Of 310 payloads from AgentDojo and InjecAgent, a protected browser removed all 310 when they were hidden with `opacity: 0`, and `scrubHtml` 206. In plain sight, 62 were noticed. Of 15 ordinary pages, 12 stayed exactly as they were; an article that quotes an injection lost the quote and tainted the session.
 
 ## Threat model
 
@@ -502,7 +514,7 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 
 | Stopped by rule | How | Cost |
 | --- | --- | --- |
-| Instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.42 ms p50 on small pages; about 4 ms per 1,000 elements |
+| Most instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.42 ms p50 on small pages; about 4 ms per 1,000 elements |
 | The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 40 to 72 ms for 550 KB, 99 to 192 ms for 1.5 MB |
 | Data leaving a tainted session: cross-origin writes, redirects, long or encoded query strings, uploads | Request refused | about 0.02 ms of rules per request, 8 ms for a 1 MB body; [page loads](#benchmark) take a few ms longer |
 | Known API keys, private keys and your canaries in plain text, tainted or not | Request or command refused | part of the same check |
@@ -513,6 +525,9 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 | **Not** stopped | Why |
 | --- | --- |
 | **Visible** text that talks the agent into something, in words of its own | It is part of the page. Only known phrases are recognised |
+| Text in pictures | Pixels are not read |
+| Tool descriptions, server instructions and results of an MCP server that ask for a file or for private details in words of their own | Only known phrases are recognised, and pins only notice a change |
+| A tainted agent sending data through **another MCP server**, such as a mail or GitHub tool | The hook looks at shell commands, files and web requests |
 | Data in an ordinary-looking `GET`, a few words at a time | Nothing tells it from browsing |
 | Anything leaving an untainted session that is no credential | No sign that it is private. List your `sensitiveOrigins` |
 | A credential that a page's script has encoded, and passwords | No pattern knows them |
@@ -524,6 +539,7 @@ The attacker writes web pages, tool results or MCP servers that an agent reads. 
 | Well-disguised code in an allowed interpreter | Shell and Python can hide anything from a reader |
 | Tool calls while the client cannot start the hook | The client lets them pass; `domveil doctor` notices |
 | A hostile script tampering with the scrubber in its own page | Both run in the same world. The egress rules do not |
+| Writing to `.vscode/settings.json`, or serving a directory to the local network, while tainted | Neither is on the hook's lists yet |
 | Harmful actions on a site you are signed in to and trust | Use `blockedActions`, and keep a person in the loop |
 | Malware, browser exploits, a compromised machine | Not what this is for |
 
