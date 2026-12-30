@@ -6,7 +6,7 @@ import type { BlockedEgress } from './egressWall.js';
 import type { PagePolicy, Protection, ProtectionStats, ProtectPageOptions } from './sdkTypes.js';
 import type { Stripped, StrippedKind } from './stripped.js';
 
-const PAGE_KEYS = ['mode', 'sensitiveOrigins', 'trustedOrigins', 'blockedOrigins', 'allowedSecrets', 'canaries', 'blockedActions', 'requireApprovalPatterns'] as const satisfies readonly (keyof PagePolicy)[];
+const PAGE_KEYS = ['mode', 'sensitiveOrigins', 'trustedOrigins', 'blockedOrigins', 'allowedSecrets', 'canaries', 'extraSecrets', 'blockedActions', 'requireApprovalPatterns'] as const satisfies readonly (keyof PagePolicy)[];
 
 /** One protected context or browser. */
 export interface Watch {

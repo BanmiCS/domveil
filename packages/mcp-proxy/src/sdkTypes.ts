@@ -5,7 +5,7 @@ import type { StrippedCounts } from './stripped.js';
 
 /** The fields of a policy that say something about a page. The others are about tools and MCP servers. */
 export type PagePolicy = Partial<
-  Pick<Policy, 'mode' | 'sensitiveOrigins' | 'trustedOrigins' | 'blockedOrigins' | 'allowedSecrets' | 'canaries' | 'blockedActions' | 'requireApprovalPatterns'>
+  Pick<Policy, 'mode' | 'sensitiveOrigins' | 'trustedOrigins' | 'blockedOrigins' | 'allowedSecrets' | 'canaries' | 'extraSecrets' | 'blockedActions' | 'requireApprovalPatterns'>
 >;
 
 export interface ProtectPageOptions {

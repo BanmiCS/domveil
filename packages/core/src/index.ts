@@ -6,6 +6,7 @@ export * from './frameLink.js';
 export * from './liveScrub.js';
 export * from './origins.js';
 export * from './owasp.js';
+export * from './packageTools.js';
 export * from './patterns.js';
 export * from './payload.js';
 export * from './policy.js';

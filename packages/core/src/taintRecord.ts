@@ -90,13 +90,14 @@ export function addWritten(record: TaintRecord, paths: readonly string[]): Taint
   return { ...record, writtenPaths: all.length > MAX_WRITTEN || all.includes(EVERYTHING) ? [EVERYTHING] : all };
 }
 
-/** Whether a path is one of these, or in one of these directories. "/x/*" stands for what is right in "/x". */
+/** Whether a path is one of these, or in one of these directories. "/x/*" stands for what is right in "/x", "/x/**" for all of it. */
 export function isAmong(paths: Iterable<string>, path: string): boolean {
   // The usual file systems of macOS ignore case.
   const wanted = path.toLowerCase();
   for (const each of paths) {
     const known = each.toLowerCase();
     if (known === EVERYTHING || wanted === known || wanted.startsWith(`${known}/`)) return true;
+    if (known.endsWith('/**') && (wanted === known.slice(0, -3) || wanted.startsWith(known.slice(0, -2)))) return true;
     if (known.endsWith('/*') && wanted.startsWith(known.slice(0, -1)) && !wanted.slice(known.length - 1).includes('/')) return true;
   }
   return false;

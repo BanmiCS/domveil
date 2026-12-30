@@ -11,7 +11,16 @@ export type SecretKind =
   | 'jwt'
   | 'bearer-token'
   | 'private-key'
+  | 'slack-token'
+  | 'google-api-key'
+  | 'gitlab-token'
+  | 'npm-token'
+  | 'saudi-national-id'
+  | 'iban'
   | 'canary';
+
+/** Looked for only if a policy asks: web pages carry some of these in the open, and people type others into forms. */
+export type ExtraSecretKind = Extract<SecretKind, 'slack-token' | 'google-api-key' | 'gitlab-token' | 'npm-token' | 'saudi-national-id' | 'iban'>;
 
 interface Detector {
   readonly pattern: RegExp;
@@ -24,8 +33,43 @@ interface Detector {
 
 const hasDigit = (text: string): boolean => /\d/.test(text);
 
+/** The check digit of credit cards, which identity numbers of Saudi Arabia use as well. */
+function hasLuhnDigit(digits: string): boolean {
+  let sum = 0;
+  for (let index = 0; index < digits.length; index += 1) {
+    const digit = Number(digits.at(-1 - index)) * (index % 2 === 0 ? 1 : 2);
+    sum += digit > 9 ? digit - 9 : digit;
+  }
+  return sum % 10 === 0;
+}
+
+/** How long an IBAN is in each country of the SWIFT registry. */
+const IBAN_LENGTHS: ReadonlyMap<string, number> = new Map(
+  `AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DK18 DO28 EE20 EG29 ES24 FI18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 JO30 KW30 KZ20 LB28 LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MR27 MT31 MU30 NL18 NO15 PK24 PL28 PS29 PT25 QA29 RO24 RS22 SA24 SC31 SD18 SE24 SI19 SK24 SM27 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20`
+    .split(' ')
+    .map((entry) => [entry.slice(0, 2), Number(entry.slice(2))]),
+);
+
+function isIban(match: string): boolean {
+  const length = IBAN_LENGTHS.get(match.slice(0, 2).toUpperCase());
+  if (length === undefined) return false;
+  let compact = '';
+  let index = 0;
+  for (; index < match.length && compact.length < length; index += 1) if (/[a-z\d]/i.test(match[index]!)) compact += match[index]!.toUpperCase();
+  // Goes on without a gap, so it is a hash or something else that only starts like one.
+  if (compact.length < length || /[a-z\d]/i.test(match[index] ?? '')) return false;
+  let remainder = 0;
+  for (const letter of `${compact.slice(4)}${compact.slice(0, 4)}`) {
+    const value = Number.parseInt(letter, 36);
+    remainder = (remainder * (value > 9 ? 100 : 10) + value) % 97;
+  }
+  return remainder === 1;
+}
+
+const ID_LABEL = String.raw`(?:national[\s_+-]*(?:id|identity)|\bnid\b|iqama|saudi[\s_+-]*id|\bid[\s_+-]*(?:number|no\b|num\b)|identity[\s_+-]*(?:number|no\b|card)|هوي[ةه]|[إا]قام[ةه])`;
+
 /** Whitespace may arrive as "+" in form bodies. An underscore may come before, as in "token_" plus the token. */
-const DETECTORS: Readonly<Record<Exclude<SecretKind, 'canary'>, Detector>> = {
+const DETECTORS: Readonly<Record<Exclude<SecretKind, 'canary' | ExtraSecretKind>, Detector>> = {
   'anthropic-key': { pattern: /(?<![A-Za-z0-9])sk-ant-[\w-]{20,}/g, issuers: ['anthropic.com', 'claude.ai', 'claude.com'] },
   // A plain "sk-" also starts CSS classes and Slovak locale slugs, so those need an unbroken run with a digit in it.
   'openai-key': {
@@ -46,13 +90,30 @@ const DETECTORS: Readonly<Record<Exclude<SecretKind, 'canary'>, Detector>> = {
   'private-key': { pattern: /-----BEGIN[\s+](?:[A-Z0-9]+[\s+])*PRIVATE[\s+]KEY(?:[\s+]BLOCK)?-----/g },
 };
 
-export const SECRET_KINDS: readonly SecretKind[] = [...(Object.keys(DETECTORS) as (keyof typeof DETECTORS)[]), 'canary'];
+const EXTRA_DETECTORS: Readonly<Record<ExtraSecretKind, Detector>> = {
+  'slack-token': { pattern: /(?<![A-Za-z0-9])xox[abcdeprs]-[A-Za-z0-9-]{10,}/g, issuers: ['slack.com'], accepts: hasDigit },
+  'google-api-key': { pattern: /(?<![A-Za-z0-9])AIza[\w-]{35}(?![\w-])/g, issuers: ['googleapis.com', 'google.com', 'gstatic.com'] },
+  'gitlab-token': { pattern: /(?<![A-Za-z0-9])gl(?:pat|ptt|dt|rt|cbt|ft|soat)-[\w-]{20,}/g, issuers: ['gitlab.com'] },
+  'npm-token': { pattern: /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/g, issuers: ['npmjs.org', 'npmjs.com'] },
+  // Every tenth number passes the check digit, and so do times in seconds. It takes a word next to it to tell.
+  'saudi-national-id': {
+    pattern: new RegExp(String.raw`${ID_LABEL}\D{0,24}[12]\d{9}(?!\d)|(?<!\d)[12]\d{9}(?!\d)\D{0,24}${ID_LABEL}`, 'gi'),
+    staysOnSite: true,
+    accepts: (match) => hasLuhnDigit(/[12]\d{9}/.exec(match)?.[0] ?? '1'),
+  },
+  iban: { pattern: /(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ +]?[A-Z0-9]){11,30}/gi, staysOnSite: true, accepts: isIban },
+};
+
+export const EXTRA_SECRET_KINDS = Object.keys(EXTRA_DETECTORS) as readonly ExtraSecretKind[];
+export const SECRET_KINDS: readonly SecretKind[] = [...(Object.keys(DETECTORS) as (keyof typeof DETECTORS)[]), ...EXTRA_SECRET_KINDS, 'canary'];
 
 export interface DlpOptions {
   /** Kinds that may leave anyway. */
   readonly allowedSecrets?: readonly SecretKind[];
   /** Strings planted on sensitive pages, found in plain or encoded form. */
   readonly canaries?: readonly string[];
+  /** Kinds that are only looked for on request. */
+  readonly extraSecrets?: readonly ExtraSecretKind[];
 }
 
 export const MIN_CANARY_CHARS = 8;
@@ -113,6 +174,13 @@ function views(text: string): string[] {
   return found;
 }
 
+/** Text that arrived as single bytes, such as an Arabic word in a form, and digits of other scripts as 0 to 9. */
+function readable(view: string): string {
+  const isBytes = /[\x80-\xff]/.test(view) && !/[^\x00-\xff]/.test(view);
+  const text = isBytes ? new TextDecoder().decode(Uint8Array.from(view, (letter) => letter.charCodeAt(0))) : view;
+  return text.replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) & 0xf));
+}
+
 /** Hosts a token names as its issuer or audience. */
 function claimedHosts(jwt: string): string[] {
   const payload = decodeText(jwt.split('.')[1] ?? '');
@@ -139,10 +207,11 @@ export interface SecretScanner {
   scan(text: string, route?: SecretRoute): readonly SecretKind[];
 }
 
-export function createSecretScanner({ allowedSecrets = [], canaries = [] }: DlpOptions = {}): SecretScanner {
+export function createSecretScanner({ allowedSecrets = [], canaries = [], extraSecrets = [] }: DlpOptions = {}): SecretScanner {
   if (canaries.some((canary) => canary.length < MIN_CANARY_CHARS)) throw new Error(`a canary needs at least ${MIN_CANARY_CHARS} characters`);
   const needles = canaries.map((canary) => canary.toLowerCase());
-  const detectors = (Object.entries(DETECTORS) as [SecretKind, Detector][]).filter(([kind]) => !allowedSecrets.includes(kind));
+  const extras = extraSecrets.map((kind): [SecretKind, Detector] => [kind, EXTRA_DETECTORS[kind]]);
+  const detectors = [...(Object.entries(DETECTORS) as [SecretKind, Detector][]), ...extras].filter(([kind]) => !allowedSecrets.includes(kind));
 
   return {
     scan(text, { destination, initiator } = {}) {
@@ -156,7 +225,7 @@ export function createSecretScanner({ allowedSecrets = [], canaries = [] }: DlpO
         return kind === 'jwt' && claimedHosts(match).some((host) => siteOf(host) === siteOf(to));
       };
 
-      const all = views(text);
+      const all = extras.length > 0 ? views(text).map(readable) : views(text);
       const found = new Set<SecretKind>();
       for (const [kind, detector] of detectors) {
         const { pattern, accepts } = detector;
@@ -180,5 +249,7 @@ export function redactSecrets(text: string, canaries: readonly string[] = []): s
   let clean = text;
   for (const canary of canaries) clean = clean.replaceAll(canary, '[redacted:canary]');
   for (const [kind, { pattern }] of Object.entries(DETECTORS)) clean = clean.replace(pattern, `[redacted:${kind}]`);
+  // Without their check, these would take ordinary text along.
+  for (const [kind, { pattern, accepts }] of Object.entries(EXTRA_DETECTORS)) clean = clean.replace(pattern, (match) => ((accepts?.(match) ?? true) ? `[redacted:${kind}]` : match));
   return clean;
 }

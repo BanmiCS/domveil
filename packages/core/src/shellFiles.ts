@@ -26,6 +26,22 @@ function placeOf({ text, dynamic }: Word): string {
 
 const baseName = (path: string): string => path.replace(/\/+$/, '').split('/').at(-1)!;
 
+const valueAfter = (texts: readonly string[], flag: RegExp): string | undefined => {
+  const at = texts.findIndex((text) => flag.test(text));
+  return at === -1 ? undefined : texts[at + 1];
+};
+
+/** The directory that "git clone" and "gh repo clone" make. */
+function clonedInto(name: string, args: readonly Word[]): string | null {
+  const texts = args.map(({ text }) => text);
+  const at = texts.indexOf('clone');
+  if (at === -1 || !(name === 'git' || ((name === 'gh' || name === 'glab') && texts[0] === 'repo'))) return null;
+  const [from, into] = operands(args.slice(at + 1), /^(?:-b|-c|-j|-o|-u|--(?:branch|depth|config|jobs|origin|reference|separate-git-dir|shallow-since|filter|template|upstream-remote-name))$/);
+  if (into) return placeOf(into);
+  if (!from) return null;
+  return from.dynamic ? '.' : baseName(from.text).replace(/^.*:/, '').replace(/\.git$/, '');
+}
+
 /** Paths as they stand in the command. `code` is what it runs in another language. */
 export function filesWritten(name: string, args: readonly Word[], { redirects, input, piped }: Command, code: readonly string[]): string[] {
   const texts = args.map(({ text }) => text);
@@ -54,9 +70,16 @@ export function filesWritten(name: string, args: readonly Word[], { redirects, i
     const files = input.flatMap((text) => Array.from(text.matchAll(/^\+\+\+ (?:b\/)?(\S+)/gm), ([, path]) => path!));
     written.push(...(files.length > 0 && !piped ? files : ['.']));
   }
-  // Archives keep what is in them to themselves.
-  if (/^(?:bsd|g)?tar$/.test(name) && /^-?[a-zA-Z]*x/.test(texts.find((text) => !text.startsWith('--')) ?? '')) written.push(texts[texts.indexOf('-C') + 1] && texts.includes('-C') ? texts[texts.indexOf('-C') + 1]! : '.');
-  if (name === 'unzip') written.push(texts.includes('-d') ? (texts[texts.indexOf('-d') + 1] ?? '.') : '.');
+  // Archives and repositories keep what is in them to themselves.
+  if (/^(?:bsd|g)?tar$/.test(name) && (/^-?[a-zA-Z]*x/.test(texts.find((text) => !text.startsWith('--')) ?? '') || texts.some((text) => /^--(?:extract|get)$/.test(text)))) written.push(`${valueAfter(texts, /^(?:-C|--directory)$/) ?? '.'}/**`);
+  if (/^(?:unzip|7za?|7zz|unar)$/.test(name)) written.push(`${valueAfter(texts, /^-[do]$/) ?? /^-o(.+)$/.exec(texts.find((text) => /^-o./.test(text)) ?? '')?.[1] ?? '.'}/**`);
+  const cloned = clonedInto(name, args);
+  if (cloned !== null) written.push(`${cloned}/**`);
+  // A whole directory comes with whatever is in it.
+  if (/^(?:g?cp|rsync|ditto)$/.test(name) && (name === 'ditto' || texts.some((text) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(text)))) {
+    const into = operands(args).at(-1);
+    if (into) written.push(`${placeOf(into).replace(/\/$/, '')}/**`);
+  }
   for (const text of code) {
     if (WRITES_FILES.test(text)) written.push(...Array.from(text.matchAll(QUOTED), ([, , path]) => path!).filter((path) => /[./]/.test(path) && !/[\s;(){}]|:\/\//.test(path)));
   }
@@ -73,7 +96,7 @@ const BUILDS: readonly { readonly names: RegExp; readonly verbs?: RegExp; readon
   { names: /^(?:docker|podman)-compose$/, from: /^(?:-f|--file)$/, implied: ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'] },
   { names: /^(?:docker|podman|nerdctl)$/, verbs: /^(?:build|buildx)$/, from: /^(?:-f|--file)$/, implied: ['Dockerfile', 'Containerfile'] },
   // Scripts of a package run on "npm install" as well.
-  { names: /^(?:npm|pnpm|yarn|bun)$/, implied: ['package.json', '.pnpmfile.cjs', '.yarnrc.yml'] },
+  { names: /^(?:npm|pnpm|yarn|bun)$/, implied: ['package.json', '.pnpmfile.cjs', '.yarnrc.yml', '.npmrc', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'pnpm-workspace.yaml'] },
   { names: /^g?awk$|^mawk$/, from: /^(?:-f|--file)$/, implied: [] },
 ];
 const RUNS_OPERANDS = /^(?:java|expect|open|xdg-open|wine|gdb|lldb)$/;

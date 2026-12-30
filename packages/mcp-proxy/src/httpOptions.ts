@@ -1,5 +1,5 @@
 import { parseListen, readFlags, SETTING_FLAGS, type Address } from './flags.js';
-import { pinsPath, resolveSettings, type Settings } from './options.js';
+import { pinsPath, resolveSettings, vetLocalOnly, type Settings } from './options.js';
 
 export interface HttpOptions extends Settings, Address {
   /** The remote MCP endpoint. Its path and query may hold a token, so only the origin is ever shown. */
@@ -43,10 +43,13 @@ export function parseHttpOptions(args: readonly string[], cwd = process.cwd()): 
   const given = readFlags(args, { values: VALUES, switches: SWITCHES, command: 'domveil http' });
   const upstream = given.get('--upstream');
   if (upstream === undefined) throw new Error('--upstream is missing: name the remote MCP server, such as https://example.com/mcp');
+  const settings = resolveSettings(given, cwd);
+  const url = parseUpstream(upstream);
+  vetLocalOnly(settings.policy, url.href, 'the upstream server');
   return {
-    ...resolveSettings(given, cwd),
-    ...pinsPath(given, cwd),
-    upstream: parseUpstream(upstream),
+    ...settings,
+    ...pinsPath(given, cwd, settings.policy),
+    upstream: url,
     ...parseListen(given.get('--listen') ?? DEFAULT_HTTP_LISTEN, DEFAULT_HTTP_LISTEN, 'be able to use the remote server'),
   };
 }

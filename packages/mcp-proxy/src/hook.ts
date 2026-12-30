@@ -1,11 +1,12 @@
 // `domveil hook`: a coding agent asks before each tool call whether it may go ahead. If a browser session has tainted
 // this machine, calls that would send data out, read credentials or set something up to last are refused.
 import { randomUUID } from 'node:crypto';
-import { readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createCommandGuard, createTaintWall, isAmong, mapStrings, originOf, type Circumstances, type CommandGuard, type SecretKind, type TaintRecord } from '@domveil/core';
 import { auditOnly } from './audit.js';
+import { tailProblem } from './auditChain.js';
 import { readFlags, SETTING_FLAGS } from './flags.js';
 import { resolveSettings, type Settings } from './options.js';
 import { sanitizeText } from './sanitize.js';
@@ -23,9 +24,12 @@ beforeMCPExecution), it refuses, while a browser session has tainted this machin
   - commands that could send data out, such as curl, git push, docker run or a script that opens a connection, and
     fetching web pages, except from this machine and from origins you trust
   - reading credentials, such as ~/.ssh, ~/.aws or .env, and searching through a whole home directory
-  - running a script that the agent wrote since then
+  - running a script that the agent wrote since then, and builds and tests once one of their files was changed
+  - fetching packages by name, such as npm install x, npx x or pip install x
   - changing what runs later or steers agents, such as ~/.zshrc, .git/hooks or ~/.claude/settings.json
-and at any time, sending API keys or private keys to the network.
+With "taintMode": "strict" in the policy, also installs from a manifest, code on the command line, git fetch, web
+searches, and builds and tests once any file was changed.
+And at any time, sending API keys or private keys to the network.
 After a tool ran (PostToolUse, postToolUse), it warns the agent about instructions hidden in what came back.
 
   --client <claude|cursor>              whose hook format to speak
@@ -212,8 +216,8 @@ function judgeFiles(guard: CommandGuard, call: ToolCall, own: readonly string[],
 }
 
 /** A tainted agent may still read the web, as long as the address does not carry anything along. */
-function judgeAddress(url: string, state: TaintState, { policy }: Settings): Refusal | null {
-  const wall = createTaintWall({ ...policy, sensitiveOrigins: [], trustedOrigins: [...policy.trustedOrigins, ...policy.sensitiveOrigins] });
+function judgeAddress(url: string, state: TaintState, { policy, ownOrigins }: Settings): Refusal | null {
+  const wall = createTaintWall({ ...policy, sensitiveOrigins: [], trustedOrigins: ownOrigins });
   const origins = state.status === 'tainted' ? state.record.origins : [];
   // A single tainted origin would be allowed to talk to itself, but here nobody knows which page asked.
   if (state.status === 'tainted' || state.status === 'unreadable') for (const origin of [...origins, 'https://tainted.invalid']) wall.recordVisit({ url: origin, authenticated: true });
@@ -221,8 +225,8 @@ function judgeAddress(url: string, state: TaintState, { policy }: Settings): Ref
   return verdict.action === 'allow' ? null : { reason: verdict.reason, what: verdict.destination, ...(verdict.secrets ? { secrets: verdict.secrets } : {}) };
 }
 
-const guardOf = ({ policy }: Settings): CommandGuard =>
-  createCommandGuard({ trustedOrigins: [...policy.trustedOrigins, ...policy.sensitiveOrigins], blockedOrigins: policy.blockedOrigins, allowedSecrets: policy.allowedSecrets, canaries: policy.canaries });
+const guardOf = ({ policy, ownOrigins }: Settings): CommandGuard =>
+  createCommandGuard({ trustedOrigins: ownOrigins, blockedOrigins: policy.blockedOrigins, allowedSecrets: policy.allowedSecrets, canaries: policy.canaries, extraSecrets: policy.extraSecrets, strict: policy.taintMode === 'strict' });
 
 function circumstancesOf({ cwd }: ToolCall, state: TaintState): Circumstances {
   const leadsTo = (path: string, from: string): string | undefined => {
@@ -232,12 +236,19 @@ function circumstancesOf({ cwd }: ToolCall, state: TaintState): Circumstances {
     // Links on the way to the working directory say nothing about the file.
     return real === given || real === join(realPath(base), relative(base, given)) ? undefined : real;
   };
-  const about = { cwd, home: homedir(), leadsTo };
+  const isInstalled = (name: string, from: string): boolean => {
+    for (let directory = absolute(from || cwd, cwd); ; directory = dirname(directory)) {
+      const modules = join(directory, 'node_modules');
+      if ((!name.includes('/') && existsSync(join(modules, '.bin', name))) || existsSync(join(modules, name, 'package.json'))) return true;
+      if (dirname(directory) === directory) return false;
+    }
+  };
+  const about = { cwd, home: homedir(), leadsTo, isInstalled };
   // Without the record nobody knows what was written.
-  if (state.status === 'unreadable') return { ...about, tainted: true, isWritten: () => true };
+  if (state.status === 'unreadable') return { ...about, tainted: true, isWritten: () => true, writtenPaths: ['/'] };
   if (state.status !== 'tainted') return { ...about, tainted: false };
   const { writtenPaths = [] } = state.record;
-  return { ...about, tainted: true, ...(writtenPaths.length === 0 ? {} : { isWritten: (path: string) => bothPaths(path, cwd).some((each) => isAmong(writtenPaths, each)) }) };
+  return { ...about, tainted: true, ...(writtenPaths.length === 0 ? {} : { writtenPaths, isWritten: (path: string) => bothPaths(path, cwd).some((each) => isAmong(writtenPaths, each)) }) };
 }
 
 /** What a call that may go ahead will write. */
@@ -260,13 +271,14 @@ function judge(call: ToolCall, settings: Settings, state: TaintState): Refusal |
   if (isShell(tool)) return null;
   if (isWeb(tool) || isMcp(tool)) {
     const url = text(input['url']);
-    const refused = isFetch(tool) ? guard.fetch(url, tool, circumstances) : null;
+    // What is searched for goes to somebody as well, but only a strict policy minds.
+    const refused = isFetch(tool) || (isWeb(tool) && settings.policy.taintMode === 'strict') ? guard.fetch(url, tool, circumstances) : null;
     // This machine and trusted origins may get any address, as long as there is no secret in it.
     const isVouchedFor = tainted && isFetch(tool) && refused === null;
     const found = (url !== undefined && isWeb(tool) && !isVouchedFor ? judgeAddress(url, state, settings) : null) ?? guard.outgoing(JSON.stringify(input), url, circumstances) ?? refused;
     if (found) return { ...refused, ...found };
   }
-  return judgeFiles(guard, call, [settings.auditLog, settings.taint.path, ...(settings.policyPath ? [settings.policyPath] : [])], circumstances);
+  return judgeFiles(guard, call, [settings.auditLog, settings.taint.path, ...[settings.policyPath, settings.userPolicy].filter((path) => path !== undefined)], circumstances);
 }
 
 // --- Answering ---
@@ -277,6 +289,7 @@ const DOES: Readonly<Record<string, string>> = {
   'credential-file': 'reaches for credentials',
   persistence: 'changes what runs later or steers agents',
   'written-script': 'that the agent wrote since then would run',
+  'package-install': 'can run code from a package that nobody has looked at',
   'secret-leak': 'would send a secret out',
 };
 
@@ -300,8 +313,7 @@ function explainTaint(record: TaintRecord | undefined): string {
 function trustable(call: ToolCall, { destination }: Refusal, settings: Settings, state: TaintState): string | undefined {
   // Whoever misled the agent is the last one to suggest.
   if (destination === undefined || (state.status === 'tainted' && state.record.origins.some((origin) => URL.canParse(origin) && originOf(origin) === destination))) return undefined;
-  const { policy } = settings;
-  return judge(call, { ...settings, policy: { ...policy, trustedOrigins: [...policy.trustedOrigins, destination] } }, state) === null ? destination : undefined;
+  return judge(call, { ...settings, ownOrigins: [...settings.ownOrigins, destination] }, state) === null ? destination : undefined;
 }
 
 /**
@@ -379,6 +391,8 @@ export function answerHook(args: readonly string[], stdin: string, env: NodeJS.P
       // Anyone can put a broken file into a repository. That must not decide anything.
       notice = `domveil: ignored it: ${message}\n`;
     });
+    const broken = settings.policy.requireAuditIntegrity ? tailProblem(settings.auditLog) : null;
+    if (broken !== null) throw new Error(`the policy says "requireAuditIntegrity", but ${broken}`);
     return call.isBefore ? before(client, call, settings, notice) : after(client, call, settings, notice);
   } catch (error) {
     const message = `domveil hook failed: ${error instanceof Error ? error.message : String(error)}`;

@@ -1,9 +1,12 @@
 import { compileActions } from './actionGuard.js';
-import { MIN_CANARY_CHARS, SECRET_KINDS, type SecretKind } from './dlp.js';
+import { EXTRA_SECRET_KINDS, MIN_CANARY_CHARS, SECRET_KINDS, type ExtraSecretKind, type SecretKind } from './dlp.js';
 import { compileOrigins } from './origins.js';
 
 export type Severity = 'info' | 'warn' | 'block';
 export const SEVERITIES: readonly Severity[] = ['info', 'warn', 'block'];
+
+export type TaintMode = 'balanced' | 'strict';
+export type ScanRisk = 'high' | 'medium';
 
 export interface WebhookPolicy {
   readonly url: string;
@@ -34,6 +37,21 @@ export interface Policy {
   readonly maxToolOutputBytes: number;
   /** How long after the last sign of trouble `domveil hook` stays strict. */
   readonly taintTtlMinutes: number;
+  /**
+   * What a coding agent may still do while tainted. "balanced" keeps local builds and tests going. "strict" also stops
+   * installs, inline code, web searches, and builds and tests once any file was changed.
+   */
+  readonly taintMode: TaintMode;
+  /** More kinds of data that may not leave, such as "iban", which are not looked for otherwise. */
+  readonly extraSecrets: readonly ExtraSecretKind[];
+  /** Refuse to start without tool pins. */
+  readonly requirePins: boolean;
+  /** Refuse to start, or to let a tool call pass, if the audit log cannot be linked or its chain is broken. */
+  readonly requireAuditIntegrity: boolean;
+  /** Refuse webhooks, collectors and upstream servers that are neither on this machine nor in `trustedOrigins`. */
+  readonly localOnly: boolean;
+  /** Lowest risk that makes `domveil scan --ci` fail, unless --fail-on says otherwise. */
+  readonly scanFailOn: ScanRisk;
   readonly webhook?: WebhookPolicy;
   /** OpenTelemetry collector that gets the audit events as logs over OTLP/HTTP. */
   readonly otlpEndpoint?: string;
@@ -55,6 +73,12 @@ export const DEFAULT_POLICY: Policy = {
   requireApprovalPatterns: [],
   maxToolOutputBytes: 262_144,
   taintTtlMinutes: 15,
+  taintMode: 'balanced',
+  extraSecrets: [],
+  requirePins: false,
+  requireAuditIntegrity: false,
+  localOnly: false,
+  scanFailOn: 'high',
 };
 
 /** Tools that run arbitrary code, or change the network, around the firewall. */
@@ -111,12 +135,17 @@ function oneOf<T extends string>(value: unknown, key: string, choices: readonly 
   return choices.find((choice) => choice === value) ?? fail(key, choices.map((choice) => `"${choice}"`).join(' or '));
 }
 
-function secretKinds(value: unknown): readonly SecretKind[] {
-  return strings(value, 'allowedSecrets').map((kind) => {
-    const known = SECRET_KINDS.find((candidate) => candidate === kind);
-    if (known === undefined) throw new Error(`policy: unknown kind "${kind}" in allowedSecrets; expected ${SECRET_KINDS.join(', ')}`);
+function kinds<T extends string>(value: unknown, key: string, choices: readonly T[]): readonly T[] {
+  return strings(value, key).map((kind) => {
+    const known = choices.find((candidate) => candidate === kind);
+    if (known === undefined) throw new Error(`policy: unknown kind "${kind}" in ${key}; expected ${choices.join(', ')}`);
     return known;
   });
+}
+
+function flag(raw: Json, key: 'requirePins' | 'requireAuditIntegrity' | 'localOnly'): boolean {
+  const value = raw[key] ?? DEFAULT_POLICY[key];
+  return typeof value === 'boolean' ? value : fail(key, 'true or false');
 }
 
 function canaryList(value: unknown): readonly string[] {
@@ -204,13 +233,19 @@ export function parsePolicy(value: unknown): Policy {
     blockedOrigins: origins(raw['blockedOrigins'], 'blockedOrigins'),
     blockedTools,
     allowedUnsafeTools,
-    allowedSecrets: secretKinds(raw['allowedSecrets']),
+    allowedSecrets: kinds(raw['allowedSecrets'], 'allowedSecrets', SECRET_KINDS),
     canaries: canaryList(raw['canaries']),
     blockedCdpMethods: cdpMethods(raw['blockedCdpMethods']),
     blockedActions: actionPatterns(raw['blockedActions'], 'blockedActions'),
     requireApprovalPatterns: actionPatterns(raw['requireApprovalPatterns'], 'requireApprovalPatterns'),
     maxToolOutputBytes: max as number,
     taintTtlMinutes: ttl as number,
+    taintMode: oneOf(raw['taintMode'] ?? DEFAULT_POLICY.taintMode, 'taintMode', ['balanced', 'strict']),
+    extraSecrets: kinds(raw['extraSecrets'], 'extraSecrets', EXTRA_SECRET_KINDS),
+    requirePins: flag(raw, 'requirePins'),
+    requireAuditIntegrity: flag(raw, 'requireAuditIntegrity'),
+    localOnly: flag(raw, 'localOnly'),
+    scanFailOn: oneOf(raw['scanFailOn'] ?? DEFAULT_POLICY.scanFailOn, 'scanFailOn', ['high', 'medium']),
     ...(raw['webhook'] === undefined ? {} : { webhook: parseWebhook(raw['webhook']) }),
     ...(raw['otlpEndpoint'] === undefined ? {} : { otlpEndpoint: parseOtlpEndpoint(raw['otlpEndpoint']) }),
     ...(raw['otlpHeaders'] === undefined ? {} : { otlpHeaders: headerMap(raw['otlpHeaders'], 'otlpHeaders') }),
@@ -237,7 +272,7 @@ export interface TightenedPolicy {
  * Its `sensitiveOrigins` also count as trusted, so judge egress by `base` as well (see `combineWalls`).
  */
 export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
-  const union = (first: readonly string[], second: readonly string[]): string[] => [...new Set([...first, ...second])];
+  const union = <T extends string>(first: readonly T[], second: readonly T[]): T[] => [...new Set([...first, ...second])];
   const loosens: Readonly<Partial<Record<keyof Policy, boolean>>> = {
     mode: file.mode === 'audit' && base.mode === 'enforce',
     trustedOrigins: file.trustedOrigins.some((origin) => !base.trustedOrigins.includes(origin)),
@@ -245,6 +280,8 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
     allowedSecrets: file.allowedSecrets.some((kind) => !base.allowedSecrets.includes(kind)),
     maxToolOutputBytes: file.maxToolOutputBytes > base.maxToolOutputBytes,
     taintTtlMinutes: file.taintTtlMinutes < Math.min(base.taintTtlMinutes, DEFAULT_POLICY.taintTtlMinutes),
+    // It would keep the user's own webhook from starting.
+    localOnly: file.localOnly && !base.localOnly,
     // These would send audit events to an address the user never chose.
     webhook: file.webhook !== undefined,
     otlpEndpoint: file.otlpEndpoint !== undefined,
@@ -262,6 +299,11 @@ export function tightenPolicy(base: Policy, file: Policy): TightenedPolicy {
       requireApprovalPatterns: union(base.requireApprovalPatterns, file.requireApprovalPatterns),
       maxToolOutputBytes: Math.min(base.maxToolOutputBytes, file.maxToolOutputBytes),
       taintTtlMinutes: Math.max(base.taintTtlMinutes, file.taintTtlMinutes),
+      taintMode: file.taintMode === 'strict' ? 'strict' : base.taintMode,
+      extraSecrets: union(base.extraSecrets, file.extraSecrets),
+      requirePins: base.requirePins || file.requirePins,
+      requireAuditIntegrity: base.requireAuditIntegrity || file.requireAuditIntegrity,
+      scanFailOn: file.scanFailOn === 'medium' ? 'medium' : base.scanFailOn,
     },
     ignored: (Object.keys(loosens) as (keyof Policy)[]).filter((field) => loosens[field]),
   };

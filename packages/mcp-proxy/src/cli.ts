@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { combineWalls, createTaintWall, type TaintWall } from '@domveil/core';
 import { auditOnly, type Audit } from './audit.js';
+import { requireIntactLog } from './auditChain.js';
 import { runPublicBench } from './benchPublic.js';
 import { CDP_USAGE, parseCdpOptions, type CdpOptions } from './cdpOptions.js';
 import { startCdpProxy } from './cdpProxy.js';
@@ -12,13 +13,15 @@ import { HTTP_USAGE, parseHttpOptions, type HttpOptions } from './httpOptions.js
 import { startHttpProxy } from './httpProxy.js';
 import { createFilter } from './filter.js';
 import { DOCTOR_USAGE, parseDoctorArgs, runDoctor } from './doctor.js';
+import { EGRESS_USAGE, parseEgressArgs, runEgress, type EgressOptions } from './egress.js';
 import { HOOK_USAGE, runHook } from './hook.js';
 import { frameScriptPath } from './scriptlessFrames.js';
 import { writeStarterPolicy } from './init.js';
 import { onLine } from './lines.js';
-import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, serverCommand, upstreamCommand, USAGE, type CliOptions, type InitPageConfig, type Settings } from './options.js';
+import { CONFIG_VARIABLE, parseOptions, POLICY_FILE, resolveSettings, serverCommand, upstreamCommand, USAGE, type CliOptions, type InitPageConfig, type Settings } from './options.js';
 import { createPins, DEFAULT_PINS, parsePinsArgs, PINS_USAGE, type Pins } from './pins.js';
 import { runPins } from './pinsReport.js';
+import { parsePolicyArgs, POLICY_USAGE, runPolicy } from './presets.js';
 import { parseProtectArgs, PROTECT_USAGE, runProtect } from './protect.js';
 import { parseReportArgs, printReport } from './report.js';
 import { initScriptPath } from './scriptPaths.js';
@@ -38,9 +41,11 @@ const DELIVERY_DEADLINE_MS = 1500;
 const notice = (text: string): void => console.error(`domveil: ${text}`);
 
 /** Opens the log and says which policy is in force. */
-function start(settings: Settings): Session {
-  const { policy, policyPath, ignoredFields } = settings;
+async function start(settings: Settings): Promise<Session> {
+  const { policy, policyPath, userPolicy, ignoredFields } = settings;
+  if (policy.requireAuditIntegrity) await requireIntactLog(settings.auditLog);
   const session = openSession(settings, randomUUID());
+  if (userPolicy) notice(`policy: ${userPolicy}`);
   if (policyPath) notice(`policy: ${policyPath}`);
   if (ignoredFields.length > 0) {
     notice(`WARNING: ignored ${ignoredFields.join(', ')} in it: a policy found by itself can only tighten protection. If you trust the file, pass --domveil-policy=${POLICY_FILE}`);
@@ -50,10 +55,12 @@ function start(settings: Settings): Session {
 }
 
 /** The first entry of every session. */
-const startFields = ({ policy, policyPath, ignoredFields }: Settings): Record<string, unknown> => ({
+const startFields = ({ policy, policyPath, userPolicy, ignoredFields }: Settings): Record<string, unknown> => ({
   mode: policy.mode,
   sensitiveOrigins: policy.sensitiveOrigins,
   trustedOrigins: policy.trustedOrigins,
+  ...(policy.taintMode === 'strict' ? { taintMode: policy.taintMode } : {}),
+  ...(userPolicy ? { userPolicy } : {}),
   ...(policyPath ? { policy: policyPath, ignoredFields } : {}),
 });
 
@@ -87,7 +94,7 @@ function openEgress({ walls, policy }: Settings, allowUnsafeTools: boolean, audi
 
 async function runHttp(options: HttpOptions): Promise<void> {
   const { upstream, policy } = options;
-  const { audit, end } = start(options);
+  const { audit, end } = await start(options);
   const isLocal = /^(?:localhost|127\.[\d.]+|\[::1\])$/.test(upstream.hostname);
   if (upstream.protocol === 'http:' && !isLocal) notice(`WARNING: ${upstream.origin} is not encrypted, so tokens and data can be read on the way`);
   const proxy = await startHttpProxy(options, {
@@ -108,8 +115,17 @@ async function runHttp(options: HttpOptions): Promise<void> {
   process.on('SIGTERM', stop);
 }
 
+async function startEgress(options: EgressOptions): Promise<void> {
+  const session = await start(options.settings());
+  try {
+    process.exitCode = await runEgress(options, session, notice);
+  } finally {
+    void session.end(DELIVERY_DEADLINE_MS);
+  }
+}
+
 async function runCdp(options: CdpOptions): Promise<void> {
-  const { audit, end } = start(options);
+  const { audit, end } = await start(options);
   const proxy = await startCdpProxy(options, audit, {
     page: readFileSync(initScriptPath, 'utf8'),
     scriptless: readFileSync(frameScriptPath, 'utf8'),
@@ -131,8 +147,8 @@ async function runCdp(options: CdpOptions): Promise<void> {
   process.exitCode = 1;
 }
 
-function run(options: CliOptions): void {
-  const { id: session, audit, end } = start(options);
+async function run(options: CliOptions): Promise<void> {
+  const { id: session, audit, end } = await start(options);
   const { auditLog, taint, preset, policy, walls, allowUnsafeTools } = options;
   const { mode, sensitiveOrigins } = policy;
   if (preset !== 'playwright' && sensitiveOrigins.length === 0) {
@@ -200,9 +216,11 @@ function init(args: readonly string[]): void {
 const HELP: ReadonlyMap<string, string> = new Map([
   ['cdp', CDP_USAGE],
   ['doctor', DOCTOR_USAGE],
+  ['egress', EGRESS_USAGE],
   ['hook', HOOK_USAGE],
   ['http', HTTP_USAGE],
   ['pins', PINS_USAGE],
+  ['policy', POLICY_USAGE],
   ['protect', PROTECT_USAGE],
   ['scan', SCAN_USAGE],
   ['taint', TAINT_USAGE],
@@ -226,16 +244,18 @@ async function main(args: readonly string[]): Promise<void> {
   else if (own[0] === 'init') init(own.slice(1));
   else if (own[0] === 'report') process.exitCode = (await printReport(parseReportArgs(own.slice(1)))) ? 0 : 1;
   else if (own[0] === 'cdp') await runCdp(parseCdpOptions(args.slice(1)));
+  else if (own[0] === 'egress') await startEgress(parseEgressArgs(args.slice(1)));
   else if (own[0] === 'http') await runHttp(parseHttpOptions(args.slice(1)));
   else if (own[0] === 'pins') runPins(parsePinsArgs(own.slice(1)));
   else if (own[0] === 'doctor') process.exitCode = (await runDoctor(parseDoctorArgs(own.slice(1)))) ? 0 : 1;
-  else if (own[0] === 'scan') process.exitCode = runScan(parseScanArgs(own.slice(1)));
+  else if (own[0] === 'scan') process.exitCode = runScan(parseScanArgs(own.slice(1), () => resolveSettings(new Map(), process.cwd()).policy.scanFailOn));
   else if (own[0] === 'watch') await runWatch(parseWatchArgs(own.slice(1)));
   else if (own[0] === 'protect') runProtect(parseProtectArgs(own.slice(1)));
+  else if (own[0] === 'policy') runPolicy(parsePolicyArgs(own.slice(1)));
   else if (own[0] === 'taint') runTaint(parseTaintArgs(own.slice(1)));
   else if (own[0] === 'trust') runTrust(parseTrustArgs(own.slice(1)));
   else if (own[0] === 'bench-public') process.exitCode = await runPublicBench(own.slice(1));
-  else run(parseOptions(args, process.env));
+  else await run(parseOptions(args, process.env));
 }
 
 const given = process.argv.slice(2);

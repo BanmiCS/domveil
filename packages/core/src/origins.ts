@@ -7,6 +7,9 @@ export function originOf(url: string): string | null {
   return `${parsed.protocol.replace('ws', 'http')}//${host}`;
 }
 
+/** Whether a URL leads to a program on this machine. "localhost.evil.test" does not. */
+export const isLoopback = (url: string): boolean => URL.canParse(url) && /^(?:https?|wss?):$/.test(new URL(url).protocol) && /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(new URL(url).hostname);
+
 type Matches = (origin: string) => boolean;
 
 const PATTERN = /^(?:(https?|wss?):\/\/)?(\*\.)?(\[[0-9a-f:.]+\]|[^/?#@:*\s\\]+)(?::(\d+|\*))?(?:[/?#].*)?$/i;

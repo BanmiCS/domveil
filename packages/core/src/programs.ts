@@ -50,6 +50,8 @@ interface Unwrapped {
   readonly fed: boolean;
   /** Something looked up the program that would also take a file. */
   readonly launched: boolean;
+  /** Programs such as npx on the way there, each with everything behind it. */
+  readonly launchers: readonly (readonly Word[])[];
 }
 
 export const plain = (text: string): Word => ({ text, dynamic: false, glob: false });
@@ -82,7 +84,7 @@ function launchedBy(words: readonly Word[]): readonly Word[] | null {
 export function unwrap(all: readonly Word[]): Unwrapped {
   let words = all;
   let fed = false;
-  let launched = false;
+  const launchers: (readonly Word[])[] = [];
   for (let round = 0; round < 32; round += 1) {
     const [first] = words;
     if (!first) break;
@@ -93,8 +95,8 @@ export function unwrap(all: readonly Word[]): Unwrapped {
     const name = programName(first);
     const inner = launchedBy(words);
     if (inner) {
+      launchers.push(words);
       words = inner;
-      launched = true;
       continue;
     }
     const takesValue = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name]! : null;
@@ -104,7 +106,7 @@ export function unwrap(all: readonly Word[]): Unwrapped {
       const { text } = words[index]!;
       // "env -S" holds a whole command line.
       const split = name === 'env' ? /^(?:-S|--split-string=?)([\s\S]*)$/.exec(text) : null;
-      if (split) return { words: [plain('eval'), ...(split[1] ? [{ ...words[index]!, text: split[1] }] : []), ...words.slice(index + 1)], fed, launched };
+      if (split) return { words: [plain('eval'), ...(split[1] ? [{ ...words[index]!, text: split[1] }] : []), ...words.slice(index + 1)], fed, launched: launchers.length > 0, launchers };
       if (takesValue.test(text)) index += 2;
       else if (text.startsWith('-') || (name === 'env' && isAssignment(words[index]!))) index += 1;
       else if (/^g?timeout$/.test(name) && /^[\d.]+[smhd]?$/.test(text)) index += 1;
@@ -114,5 +116,5 @@ export function unwrap(all: readonly Word[]): Unwrapped {
     fed ||= name === 'xargs' || name === 'parallel';
     words = words.slice(index);
   }
-  return { words, fed, launched };
+  return { words, fed, launched: launchers.length > 0, launchers };
 }

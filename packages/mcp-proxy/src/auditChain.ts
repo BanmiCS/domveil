@@ -129,6 +129,38 @@ function currentHead(log: string, file: number, size: number): Head {
   return { seq: 0, hash: createHash('sha256').update(`${readFileSync(log, 'utf8').replace(/\n$/, '')}\n`).digest('hex') };
 }
 
+/** What is wrong with the end of a log, without reading the rest of it. Null if nothing is, or if there is no log yet. */
+export function tailProblem(log: string): string | null {
+  const stats = statSync(log, { throwIfNoEntry: false });
+  if (stats && !stats.isFile()) return `${log} is no regular file, so its entries cannot be linked`;
+  if (!stats && !existsSync(headPath(log))) return null;
+  // Somebody else may be between writing the entry and its link.
+  return withLock(log, () => {
+    const stored = readHead(log);
+    const size = statSync(log, { throwIfNoEntry: false })?.size ?? 0;
+    if (size === 0) return stored === null ? null : `${log} was emptied or removed: ${stored.seq} ${stored.seq === 1 ? 'entry is' : 'entries are'} missing`;
+    const file = openSync(log, 'r');
+    try {
+      const text = lastLine(file, size);
+      const last = parse(text);
+      // From before there was a chain.
+      if (!isLink(last)) return stored === null && last !== null ? null : `the last line of ${log} is no entry any more`;
+      if (hashEntry(last) !== last.hash) return `the last entry of ${log} was changed`;
+      if (stored === null) return `${headPath(log)} is missing, so nobody can tell if the end of the log was cut off`;
+      // A crash between the two writes leaves one entry too many.
+      return (stored.seq === last.seq && stored.hash === last.hash) || (last.seq === stored.seq + 1 && last.prevHash === stored.hash) ? null : `the end of ${log} does not match the last entry that domveil wrote`;
+    } finally {
+      closeSync(file);
+    }
+  });
+}
+
+/** For `requireAuditIntegrity`: throws unless the log can be linked and its whole chain holds. */
+export async function requireIntactLog(log: string): Promise<void> {
+  const problem = tailProblem(log) ?? (existsSync(log) ? (await verifyChain(log)).problem : undefined);
+  if (problem) throw new Error(`the policy says "requireAuditIntegrity", but ${typeof problem === 'string' ? problem : `line ${problem.line} of ${log} is broken: ${problem.problem}`}. Keep the file as evidence: move it away together with ${headPath(log)}, and a new one is started`);
+}
+
 /** Appends one entry as a line of JSON. */
 export function appendChained(log: string, entry: Json): void {
   withLock(log, () => {

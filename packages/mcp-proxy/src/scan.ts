@@ -20,9 +20,10 @@ without protection. Nothing is changed, and the values of "env" and "headers" ar
   --json                                print the result as JSON
   --ci                                  exit 1 if a server is at risk, 0 if none is, and 2 if that cannot be told
                                         because a file is unreadable, or one named with --config is missing
-  --fail-on <high|medium>               risk that counts with --ci (default: high). High: a browser or shell without
-                                        domveil, or unsafe tools allowed. Medium: also remote servers and file
-                                        systems without domveil, and browsers without their sandbox`;
+  --fail-on <high|medium>               risk that counts with --ci (default: "scanFailOn" of your policy, else
+                                        high). High: a browser or shell without domveil, or unsafe tools allowed.
+                                        Medium: also remote servers and file systems without domveil, and browsers
+                                        without their sandbox`;
 
 export interface ScanOptions {
   /** Unset for the usual places. */
@@ -87,7 +88,8 @@ type Json = Readonly<Record<string, unknown>>;
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export function parseScanArgs(args: readonly string[]): ScanOptions {
+/** `defaultFailOn` asks the policy, and only if that matters. */
+export function parseScanArgs(args: readonly string[], defaultFailOn: () => FailOn = () => 'high'): ScanOptions {
   const configs: string[] = [];
   let json = false;
   let ci = false;
@@ -105,7 +107,7 @@ export function parseScanArgs(args: readonly string[]): ScanOptions {
   }
   if (failOn !== undefined && !ci) throw new Error('--fail-on only means something together with --ci');
   if (failOn !== undefined && failOn !== 'high' && failOn !== 'medium') throw new Error(`--fail-on must be high or medium, not "${failOn}"`);
-  return { json, ...(configs.length > 0 ? { configs } : {}), ...(ci ? { failOn: failOn ?? 'high' } : {}) };
+  return { json, ...(configs.length > 0 ? { configs } : {}), ...(ci ? { failOn: failOn ?? defaultFailOn() } : {}) };
 }
 
 // --- Settings files ---

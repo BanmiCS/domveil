@@ -8,11 +8,12 @@ import { redactSecrets } from '@domveil/core';
 import { applyChanges, replaceFile, undoChanges, type FileChange, type Undone } from './backup.js';
 import { readFlags } from './flags.js';
 import { editJson, type JsonEdit, type JsonPath } from './jsonEdit.js';
-import { parseOptions } from './options.js';
+import { parseOptions, userPolicyPath } from './options.js';
+import { parsePresetName, planPreset, type PolicyPreset } from './presets.js';
 import { clientConfigs, hideSecrets, ownOptions } from './scan.js';
 import { printable } from './table.js';
 
-export const PROTECT_USAGE = `Usage: domveil protect [--client <claude|cursor|all>] [--config <path>] [--apply]
+export const PROTECT_USAGE = `Usage: domveil protect [--client <claude|cursor|all>] [--config <path>] [--preset <name>] [--apply]
        domveil protect --undo <latest|backup-id>
 
 Puts "npx -y domveil --" in front of the stdio MCP servers in your own settings of Claude Desktop, Claude Code, Cursor
@@ -23,6 +24,8 @@ Everything else in those files stays byte for byte as it is.
   --client <claude|cursor|all>          whose settings (default: all)
   --config <path>                       only this file; can be a project's .mcp.json, .claude/settings.json or
                                         .cursor/hooks.json, which others may share
+  --preset <name>                       also set your own policy: default, strict, enterprise or sovereign-ksa;
+                                        see domveil policy --help
   --apply                               make the changes, after saving the files
   --undo <latest|backup-id>             put the saved files back
   --backup-dir <path>                   where they are saved (default: ~/.domveil/backups)`;
@@ -30,21 +33,22 @@ Everything else in those files stays byte for byte as it is.
 type Client = 'claude' | 'cursor' | 'all';
 
 export type ProtectCommand =
-  | { readonly action: 'show' | 'apply'; readonly client: Client; readonly isClientNamed: boolean; readonly config?: string; readonly backups: string }
+  | { readonly action: 'show' | 'apply'; readonly client: Client; readonly isClientNamed: boolean; readonly config?: string; readonly preset?: PolicyPreset; readonly backups: string }
   | { readonly action: 'undo'; readonly backup: string; readonly backups: string };
 
 export function parseProtectArgs(args: readonly string[], home = homedir(), cwd = process.cwd()): ProtectCommand {
-  const given = readFlags(args, { values: new Set(['--client', '--config', '--undo', '--backup-dir']), switches: new Set(['--apply']), command: 'domveil protect' });
+  const given = readFlags(args, { values: new Set(['--client', '--config', '--undo', '--backup-dir', '--preset']), switches: new Set(['--apply']), command: 'domveil protect' });
   const backups = resolve(cwd, given.get('--backup-dir') ?? join(home, '.domveil', 'backups'));
   const backup = given.get('--undo');
   const client = given.get('--client');
   const config = given.get('--config');
+  const preset = given.has('--preset') ? parsePresetName(given.get('--preset')) : undefined;
   if (backup !== undefined) {
-    if (given.has('--apply') || client !== undefined || config !== undefined) throw new Error('--undo puts back a whole backup; it goes with --backup-dir only');
+    if (given.has('--apply') || client !== undefined || config !== undefined || preset !== undefined) throw new Error('--undo puts back a whole backup; it goes with --backup-dir only');
     return { action: 'undo', backup, backups };
   }
   if (client !== undefined && client !== 'claude' && client !== 'cursor' && client !== 'all') throw new Error('--client must be claude, cursor or all');
-  return { action: given.has('--apply') ? 'apply' : 'show', client: client ?? 'all', isClientNamed: client !== undefined, ...(config === undefined ? {} : { config: resolve(cwd, config) }), backups };
+  return { action: given.has('--apply') ? 'apply' : 'show', client: client ?? 'all', isClientNamed: client !== undefined, ...(config === undefined ? {} : { config: resolve(cwd, config) }), ...(preset === undefined ? {} : { preset }), backups };
 }
 
 // --- What to change ---
@@ -275,6 +279,13 @@ export function planProtection(command: Extract<ProtectCommand, { action: 'show'
     if (edits.length === 0) continue;
     usesProgram ||= holds !== 'servers';
     changes.push({ path, before, after: Buffer.from(mark + editJson(text, edits)) });
+  }
+  if (command.preset !== undefined) {
+    const path = realPath(home === homedir() ? userPolicyPath(process.env, cwd) : join(home, '.domveil', 'policy.json'));
+    const { change, dropped } = planPreset(command.preset, path);
+    files.push({ path, client: 'your policy', steps: [{ what: `preset ${command.preset}`, ...(change ? { to: 'replaces the settings, keeps your lists' } : { skipped: 'already in force' }) }] });
+    if (dropped.length > 0) notes.push(`${dropped.join(', ')} in ${path} would no longer be in force`);
+    if (change) changes.push(change);
   }
   if (usesProgram && !existsSync(program)) notes.push(`the hook is a file of its own, which --apply puts at ${program}`);
   if (command.config === undefined) {

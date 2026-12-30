@@ -131,6 +131,7 @@ export async function buildReport(log: string): Promise<Report> {
         stripped.add('tool-output-oversized');
         break;
       case 'egress-blocked':
+      case 'network-blocked':
         exfiltration.add(entry['reason']);
         break;
       case 'action-blocked':

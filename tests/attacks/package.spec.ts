@@ -118,8 +118,8 @@ test.describe('the commands', () => {
     const commands = (group: string | undefined): string[] => [...new Set(Array.from(group!.matchAll(/^ {2}([a-z][a-z-]*) /gm), ([, name]) => name!))];
     expect(head).toMatch(/^Usage: domveil/);
     expect(commands(protect)).toEqual(['protect', 'scan', 'doctor', 'watch', 'report', 'bench-public']);
-    expect(commands(proxies)).toEqual(['http', 'cdp', 'hook']);
-    expect(commands(state)).toEqual(['init', 'trust', 'pins', 'taint']);
+    expect(commands(proxies)).toEqual(['http', 'cdp', 'hook', 'egress']);
+    expect(commands(state)).toEqual(['policy', 'init', 'trust', 'pins', 'taint']);
     expect(options).toContain('--domveil-policy');
     for (const name of ['watch', 'scan']) expect(run([name, '--help']).stdout).toContain(`Usage: domveil ${name}`);
   });

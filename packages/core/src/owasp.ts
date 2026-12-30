@@ -26,6 +26,7 @@ const HOOK: Readonly<Record<string, readonly OwaspCode[]>> = {
   'credential-file': ['ASI02', 'ASI03'],
   persistence: ['ASI05', 'ASI06'],
   'written-script': ['ASI05'],
+  'package-install': ['ASI04', 'ASI05'],
   'secret-leak': ['ASI02', 'ASI03'],
   'query-leak': ['ASI02'],
 };
@@ -51,6 +52,8 @@ export function owaspCodes(event: string, fields: Fields = {}): readonly OwaspCo
     case 'webmcp-flagged':
       return reason === 'poisoned-schema' ? ['ASI01', 'ASI04'] : ['ASI02'];
     case 'egress-blocked':
+    // From a program that uses `domveil egress`.
+    case 'network-blocked':
       return reason === 'secret-leak' ? ['ASI02', 'ASI03'] : ['ASI02'];
     case 'action-blocked':
       return ['ASI02'];

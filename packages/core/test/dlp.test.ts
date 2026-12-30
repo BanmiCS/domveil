@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { combineWalls, createSecretScanner, createTaintWall, redactSecrets, SECRET_KINDS, type SecretKind } from '../src/index.js';
+import { combineWalls, createSecretScanner, createTaintWall, EXTRA_SECRET_KINDS, redactSecrets, SECRET_KINDS, type ExtraSecretKind, type SecretKind } from '../src/index.js';
 
 // Put together at run time, so that no secret scanner mistakes this file for a leak.
 const join = (...parts: string[]): string => parts.join('');
@@ -9,7 +9,7 @@ const b64url = (text: string): string => btoa(text).replaceAll('+', '-').replace
 const hex = (text: string): string => Array.from(text, (char) => char.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 const jwt = (claims: object): string => [b64url('{"alg":"HS256","typ":"JWT"}'), b64url(JSON.stringify(claims)), filler(43)].join('.');
 
-const SAMPLES: Readonly<Record<Exclude<SecretKind, 'canary'>, string>> = {
+const SAMPLES: Readonly<Record<Exclude<SecretKind, 'canary' | ExtraSecretKind>, string>> = {
   'anthropic-key': join('sk', '-ant-api03-', filler(60)),
   'openai-key': join('sk', '-proj-', filler(60)),
   'github-token': join('gh', 'p_', filler(36)),
@@ -18,6 +18,15 @@ const SAMPLES: Readonly<Record<Exclude<SecretKind, 'canary'>, string>> = {
   jwt: jwt({ sub: '1234567890' }),
   'bearer-token': join('Authorization: Bea', 'rer ', filler(32)),
   'private-key': join('-----BEGIN RSA PRIV', 'ATE KEY-----'),
+};
+const EXTRAS: Readonly<Record<ExtraSecretKind, string>> = {
+  'slack-token': join('xo', 'xb-', '123456789012-', filler(24)),
+  'google-api-key': join('AI', 'za', filler(35)),
+  'gitlab-token': join('gl', 'pat-', filler(20)),
+  'npm-token': join('np', 'm_', filler(36)),
+  // Made up, with a check digit that is right.
+  'saudi-national-id': 'national_id: 1000000008',
+  iban: 'SA0380000000608010167519',
 };
 const EVIL = 'https://evil.test/c';
 const KEY = SAMPLES['github-token'];
@@ -136,8 +145,56 @@ describe('the wall and secrets', () => {
   });
 });
 
+describe('kinds that are only looked for on request', () => {
+  const all = createSecretScanner({ extraSecrets: EXTRA_SECRET_KINDS });
+
+  it.each(Object.entries(EXTRAS))('finds a %s, also encoded, but only when asked to', (kind, secret) => {
+    for (const text of [secret, `x=${encodeURIComponent(secret)}`, `d=${b64(`user: ${secret} `)}`, JSON.stringify({ a: secret })]) {
+      expect(all.scan(text, { destination: EVIL }), text).toEqual([kind]);
+      expect(scan(text, { destination: EVIL }), text).not.toContain(kind);
+    }
+    expect(createSecretScanner({ extraSecrets: EXTRA_SECRET_KINDS, allowedSecrets: [kind as SecretKind] }).scan(secret)).toEqual([]);
+  });
+
+  it.each([
+    ['the usual spelling', 'SA03 8000 0000 6080 1016 7519'],
+    ['a sentence', 'Pay SA03 8000 0000 6080 1016 7519 by Friday'],
+    ['a form', 'iban=SA03+8000+0000+6080+1016+7519&x=1'],
+    ['small letters', 'gb82west12345698765432'],
+  ])('knows an IBAN in %s', (_name, text) => expect(all.scan(text)).toEqual(['iban']));
+
+  it.each([
+    ['JSON', '{"nationalId":"1000000008"}'],
+    ['a query', 'iqama=2000000006'],
+    ['a sentence', 'ID number: 1000000008'],
+    ['the other order', '1000000008 is my national ID'],
+    ['Arabic', 'رقم الهوية: 1000000008'],
+    ['Arabic digits', 'رقم الإقامة ٢٠٠٠٠٠٠٠٠٦'],
+    ['an Arabic form', `x=${encodeURIComponent('رقم الهوية: ١٠٠٠٠٠٠٠٠٨')}`],
+  ])('knows a Saudi identity number in %s', (_name, text) => expect(all.scan(text)).toEqual(['saudi-national-id']));
+
+  it.each([
+    ['a time in seconds', 'expires=1767052808'],
+    ['a wrong check digit', 'national_id: 1000000007'],
+    ['a longer number', 'national_id: 10000000080'],
+    ['a phone number', 'iqama office: call 0500000008'],
+    ['an IBAN with a wrong check', 'SA0480000000608010167519'],
+    ['a hash that starts like one', `ad12${'0123456789ab'.repeat(5)}`],
+    ['a UUID', 'be123456-7890-4abc-8def-1234567890ab'],
+    ['a country without IBANs', 'US64SVBKUS6S3300958879'],
+  ])('leaves %s alone', (_name, text) => expect(all.scan(text)).toEqual([]));
+
+  it('lets a site have what its own pages send, and stops the rest in a clean session too', () => {
+    const wall = createTaintWall({ extraSecrets: ['iban'], trustedOrigins: ['bank.test'] });
+    const url = (host: string): string => `https://${host}/pay?to=${EXTRAS.iban}`;
+    expect(wall.check({ url: url('evil.test'), method: 'GET', initiator: 'https://shop.test' })).toMatchObject({ action: 'block', reason: 'secret-leak', secrets: ['iban'] });
+    expect(wall.check({ url: url('api.shop.test'), method: 'GET', initiator: 'https://shop.test' })).toEqual({ action: 'allow' });
+    expect(wall.check({ url: url('bank.test'), method: 'GET', initiator: 'https://shop.test' })).toEqual({ action: 'allow' });
+  });
+});
+
 it('redacts every kind by name', () => {
-  const text = redactSecrets(`${Object.values(SAMPLES).join(' | ')} | my-canary-1`, ['my-canary-1']);
-  for (const secret of Object.values(SAMPLES)) expect(text).not.toContain(secret);
+  const text = redactSecrets(`${Object.values({ ...SAMPLES, ...EXTRAS }).join(' | ')} | my-canary-1`, ['my-canary-1']);
+  for (const secret of Object.values({ ...SAMPLES, ...EXTRAS })) expect(text).not.toContain(secret);
   for (const kind of SECRET_KINDS) expect(text).toContain(`[redacted:${kind}]`);
 });

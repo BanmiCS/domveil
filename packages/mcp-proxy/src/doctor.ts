@@ -6,6 +6,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyChain } from './auditChain.js';
 import { readFlags } from './flags.js';
+import { resolveSettings } from './options.js';
 import { DEFAULT_PINS, readPins } from './pins.js';
 import { CLAUDE_MATCHERS, hookProgramIn, installedHooks, planProtection, RUNS_THROUGH_NPX, type InstalledHook } from './protect.js';
 import { formatTable, printable } from './table.js';
@@ -16,8 +17,8 @@ import { VERSION } from './version.js';
 export const DOCTOR_USAGE = `Usage: domveil doctor [--json]
 
 Checks Node, the domveil that runs, the MCP servers and hooks in the settings of your clients, how fast the hook answers
-and that it refuses what it should, the taint status, tool pins, trusted origins and the hash chain of the audit log.
-Changes nothing. Exits with 1 if anything is FAIL.
+and that it refuses what it should, your policy, the taint status, tool pins, trusted origins and the hash chain of the
+audit log. Changes nothing. Exits with 1 if anything is FAIL.
 
   --json                                the same as JSON
   --domveil-audit-log <path>            audit log to check (default: ~/.domveil/audit.jsonl)
@@ -203,6 +204,15 @@ function checkAnswers({ home, env, bundledHook }: DoctorOptions, client: Install
 
 // --- State ---
 
+function checkPolicy({ env, cwd }: DoctorOptions): Check[] {
+  const { policy, userPolicy, policyPath, ignoredFields } = resolveSettings(new Map(), cwd, env);
+  const from = [userPolicy, policyPath].filter((path) => path !== undefined).map((path) => printable(path)).join(' and ');
+  const name = 'Policy';
+  const detail = `${policy.taintMode}${from === '' ? ', the defaults' : `, from ${from}`}${ignoredFields.length > 0 ? `, without ${ignoredFields.join(', ')}` : ''}`;
+  if (policy.mode === 'audit') return [{ name, status: 'WARN', detail: `audit mode, so nothing is blocked; ${detail}`, fix: 'set "mode" to "enforce"' }];
+  return [{ name, status: 'PASS', detail }];
+}
+
 function checkTaint({ taint }: DoctorOptions): Check[] {
   const state = readTaint(taint);
   const name = 'Taint';
@@ -249,6 +259,7 @@ export async function examine(options: DoctorOptions): Promise<readonly Check[]>
     await attempt('MCP servers', () => checkServers(options)),
     hooks.length > 0 ? hooks.flatMap(({ checks }) => checks) : [{ name: 'Hooks', status: 'PASS' as const, detail: 'neither Claude Code nor Cursor is set up here' }],
     await attempt('Hook self-test', () => checkAnswers(options, user?.client ?? 'claude', user !== undefined)),
+    await attempt('Policy', () => checkPolicy(options)),
     await attempt('Taint', () => checkTaint(options)),
     await attempt('Trusted origins', () => checkTrust(options)),
     await attempt('Tool pins', () => checkPins(options)),

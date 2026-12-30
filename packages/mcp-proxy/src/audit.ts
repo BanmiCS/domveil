@@ -19,6 +19,7 @@ const SEVERITY: Readonly<Record<string, Severity>> = {
   'tool-rug-pull': 'block',
   'tool-quarantined': 'block',
   'egress-blocked': 'block',
+  'network-blocked': 'block',
   'webmcp-blocked': 'block',
   'webmcp-flagged': 'warn',
   'tool-scrubbed': 'warn',

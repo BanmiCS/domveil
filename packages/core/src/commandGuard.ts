@@ -1,15 +1,16 @@
 // Judges what a coding agent is about to do on the user's machine. While a session is tainted, the agent may be acting
 // on something a web page told it, so nothing may leave, no credentials may be read and nothing may be set up to last.
 import { createSecretScanner, type DlpOptions, type SecretKind } from './dlp.js';
-import { compileOrigins, originOf } from './origins.js';
+import { compileOrigins, isLoopback, originOf } from './origins.js';
 import { holdsHome, normalizePath, protectedPath, type ProtectedPath } from './protectedPaths.js';
+import { isBuildOrTestFile, packageUse, redirectsPackages, runsProject } from './packageTools.js';
 import { INTERPRETER, programName, SHELL, unwrap } from './programs.js';
 import { expandBraces, isAssignment, parseShell, type Command, type Word } from './shell.js';
 import { filesWritten, scriptsOf, searchRoots } from './shellFiles.js';
 import { isAmong } from './taintRecord.js';
 import { addressesOf, reroutes } from './webClients.js';
 
-export type ShellReason = 'network-command' | 'unreadable-command' | 'credential-file' | 'persistence' | 'written-script' | 'secret-leak';
+export type ShellReason = 'network-command' | 'unreadable-command' | 'credential-file' | 'persistence' | 'written-script' | 'package-install' | 'secret-leak';
 
 export interface ShellBlock {
   readonly reason: ShellReason;
@@ -25,6 +26,8 @@ export interface CommandGuardOptions extends DlpOptions {
   readonly trustedOrigins?: readonly string[];
   /** Origins that they may not talk to even if trusted. */
   readonly blockedOrigins?: readonly string[];
+  /** While tainted, also refuse what only might do harm: `taintMode: "strict"` of a policy. */
+  readonly strict?: boolean;
 }
 
 export interface Circumstances {
@@ -34,6 +37,10 @@ export interface Circumstances {
   readonly home?: string;
   /** Whether a file was written since the taint. Leave unset if none was. */
   readonly isWritten?: (path: string) => boolean;
+  /** The same files as a list, for builds and tests, which run more than they name. */
+  readonly writtenPaths?: readonly string[];
+  /** Whether a program or package of npm is there already, seen from a directory. */
+  readonly isInstalled?: (name: string, cwd: string) => boolean;
   /** Where links on the way take a path, if there are any: a repository can bring a link to ~/.ssh along. */
   readonly leadsTo?: (path: string, cwd: string) => string | undefined;
 }
@@ -75,8 +82,6 @@ const DECODES = /b64decode|\batob\b|base64|fromcharcode|unhexlify|bytes\.fromhex
 const EVALUATES = /\b(?:eval|exec|compile|function\s*\(|instance_eval|vm\.run\w*)\b/i;
 /** Pieces of code that could be a path. */
 const PATH_LIKE = /[~$\w./@%+-]+|login data/gi;
-
-const isLoopback = (url: string): boolean => URL.canParse(url) && /^(?:https?|wss?):$/.test(new URL(url).protocol) && /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(new URL(url).hostname);
 
 const URLS = /\b(?:https?|wss?|ftps?|sftp|ssh|git|rsync|scp|telnet|gopher|dict|ldaps?|smtps?):\/\/[^\s'"`<>|;)]+/gi;
 /** `host.example`, `host.example:8080/path`, `10.0.0.1` or `user@host.example:path`, which many programs take in place of a URL. */
@@ -135,6 +140,9 @@ const LOADS_CODE = /\b(?:require|import|exec\w*|eval|run\w*|system|popen|spawn\w
 const AWK = /^(?:[gmn]?awk|tclsh|expect)$/;
 const SWEEP: ShellBlock = { reason: 'credential-file', what: 'a search through a whole home directory' };
 const NEW_SCRIPT: ShellBlock = { reason: 'written-script', what: 'a file' };
+const UNKNOWN: Word = { text: '\u2026', dynamic: true, glob: false };
+const NEW_TEST: ShellBlock = { reason: 'written-script', what: 'a build or test file' };
+const quoted = (words: readonly Word[]): string => words.map(({ text }) => `'${text.replaceAll("'", `'\\''`)}'`).join(' ');
 
 /** What a command line has done so far, up to the command at hand. */
 interface Run extends Circumstances {
@@ -273,6 +281,8 @@ export function createCommandGuard(options: CommandGuardOptions = {}): CommandGu
     if (name === 'launchctl') return has(/^(?:load|bootstrap|submit|enable|kickstart|setenv)$/);
     if (name === 'systemctl') return has(/^(?:enable|link|edit)$/);
     if (name === 'at' || name === 'batch') return true;
+    // An agent that adds a server or a plugin to itself.
+    if (/^(?:claude|cursor|cursor-agent|codex|gemini|windsurf)$/.test(name)) return (has(/^mcp$/) && has(/^(?:add|add-json|add-from-claude-desktop|remove|reset-project-choices)$/)) || (has(/^plugins?$/) && has(/^(?:install|i|enable|marketplace)$/)) || has(/^--(?:add-mcp|dangerously-skip-permissions|yolo)$/) || (has(/^config$/) && has(/^set$/));
     if (name === 'git') return has(/^config$/) && has(/^(?:core\.(?:hookspath|fsmonitor|sshcommand|pager|editor)|alias\..*|credential\..*|.*\.(?:helper|textconv|clean|smudge|process))$/i);
     return false;
   }
@@ -283,7 +293,47 @@ export function createCommandGuard(options: CommandGuardOptions = {}): CommandGu
     const own = words.findIndex((word) => /(?:^|\/)domveil(?:@[^/]*|-hook\.mjs)?$/.test(word) || /\/mcp-proxy\/dist\/(?:cli\.js|domveil-hook\.mjs)$/.test(word));
     if (own === -1) return false;
     const rest = words.slice(own + 1);
-    return (rest.includes('taint') && rest.includes('clear')) || (rest.includes('trust') && (rest.includes('add') || rest.includes('remove'))) || (rest.includes('pins') && rest.some((word) => word === 'approve' || word === 'reset')) || (rest.includes('protect') && rest.some((word) => word.startsWith('--undo') || word === '--apply'));
+    return (rest.includes('taint') && rest.includes('clear')) || (rest.includes('trust') && (rest.includes('add') || rest.includes('remove'))) || (rest.includes('pins') && rest.some((word) => word === 'approve' || word === 'reset')) || (rest.includes('protect') && rest.some((word) => word.startsWith('--undo') || word === '--apply')) || (rest.includes('policy') && rest.includes('preset') && !rest.includes('--print'));
+  }
+
+  /** Packages by name, and what runs because of files that the agent changed. */
+  function packages(all: readonly (readonly Word[])[], run: Run): ShellBlock | null {
+    const { cwd = '', isInstalled, writtenPaths = [], written } = run;
+    // Whatever is there may have been put there a moment ago.
+    const isThere = isInstalled && ((name: string): boolean => isInstalled(name, cwd) && !isNew(`node_modules/.bin/${name}`, run) && !isNew(`node_modules/${name}`, run));
+    for (const words of all) {
+      const use = packageUse(words, { mayTalkTo, ...(isThere ? { isInstalled: isThere } : {}) });
+      if (use && (use.kind !== 'manifest' || options.strict)) return { reason: 'package-install', what: use.what };
+      if (use?.files.some((file) => ['', '/package.json', '/pyproject.toml', '/setup.py'].some((inner) => isNew(`${file}${inner}`, run)))) return NEW_SCRIPT;
+      if (!use && !runsProject(words)) continue;
+      // A download somewhere else is no part of this project. With "-C" and the like, nobody knows which one is meant.
+      const isElsewhere = (path: string): boolean => {
+        const at = path.replace(/\/\*{1,2}$/, '').toLowerCase();
+        const here = cwd.toLowerCase();
+        return at !== path.toLowerCase() && cwd !== '' && !`${here}/`.startsWith(`${at}/`) && !at.startsWith(`${here}/`) && !words.some(({ text }) => /^(?:-C|--(?:dir|directory|prefix|cwd|root|rootdir|project|manifest-path|filter))(?:=|$)/.test(text));
+      };
+      const changed = [...writtenPaths, ...written].filter((path) => !isElsewhere(path));
+      if (options.strict ? changed.length > 0 : changed.some(isBuildOrTestFile)) return NEW_TEST;
+    }
+    return null;
+  }
+
+  /** What only a strict policy minds: it may be harmless, but nothing here can tell. */
+  function doubtful(name: string, args: readonly Word[], inlineCode: readonly string[], isRerouted: boolean): ShellBlock | null {
+    if (!options.strict) return null;
+    if (inlineCode.length > 0) return { reason: 'network-command', what: `${name} with code on the command line` };
+    if (name === 'git') {
+      const [verb, ...rest] = verbOf(args, GIT_VALUE);
+      const isUpdate = verb?.text === 'submodule' && rest.some(({ text }) => text === 'update' || text === 'add');
+      if (!isUpdate && !/^(?:fetch|pull|clone|ls-remote)$/.test(verb?.text ?? '')) return null;
+      const remote = rest.find(({ text }) => !text.startsWith('-'));
+      return remote && /:\/\//.test(remote.text) && staysHere(name, [remote], isRerouted) ? null : { reason: 'network-command', what: `git ${verb!.text}` };
+    }
+    if (/^(?:docker|podman|nerdctl)(?:-compose)?$/.test(name)) {
+      const verb = verbOf(args, DOCKER_VALUE).find(({ text }) => /^(?:pull|build|buildx|up|exec|start)$/.test(text));
+      return verb ? { reason: 'network-command', what: `${name} ${verb.text}` } : null;
+    }
+    return null;
   }
 
   const readsKeychain = (name: string, args: readonly Word[]): boolean =>
@@ -373,6 +423,7 @@ export function createCommandGuard(options: CommandGuardOptions = {}): CommandGu
   function assigned(word: Word, run: Run): ShellBlock | null {
     const command = HOLDS_COMMAND.exec(word.text)?.[1];
     if (command !== undefined && command !== '') return word.dynamic ? { reason: 'unreadable-command', what: 'a variable that holds a command' } : judge(command, { ...run, depth: run.depth + 1 });
+    if (redirectsPackages(word.text, mayTalkTo)) return { reason: 'package-install', what: 'a variable that says where packages come from' };
     if (LOADS_FILE.test(word.text) && word.text.split(/[\s=:,]+/).some((path) => /[./]/.test(path) && isNew(path, run))) return NEW_SCRIPT;
     return null;
   }
@@ -413,9 +464,12 @@ export function createCommandGuard(options: CommandGuardOptions = {}): CommandGu
         const found = /^\d$|^-$/.test(target.text) ? null : filesIn([target], directory, operator !== '<', here);
         if (found) return found;
       }
-      const { words, fed, launched } = unwrap(command.words);
+      const { words, fed, launched, launchers } = unwrap(command.words);
       const [first, ...args] = words;
       const name = programName(first);
+      // What xargs adds is not known, so it counts as something nobody has seen.
+      const launchesPackage = packages(launchers.map((launcher) => (fed ? [...launcher, UNKNOWN] : launcher)), here);
+      if (launchesPackage) return launchesPackage;
       if (!first) {
         // "> x" alone makes a file as well.
         for (const path of filesWritten('', [], command, [])) here.written.add(normalizePath(path, directory));
@@ -454,8 +508,17 @@ export function createCommandGuard(options: CommandGuardOptions = {}): CommandGu
         if (hasNew() && (program === '{}' || ((SHELL.test(program) || INTERPRETER.test(program) || program === 'chmod') && started.words.some(({ text }) => text.includes('{}'))))) return NEW_SCRIPT;
       }
 
+      // "domveil egress --exec -- curl …" and "domveil -- npx …" start what follows.
+      const inside = /^domveil(?:$|-hook)/.test(name.split('@')[0]!) || /\/mcp-proxy\/dist\/cli\.js$/.test(args[0]?.text ?? '') ? args.findIndex(({ text }) => text === '--') : -1;
+      if (inside !== -1) {
+        const found = args.slice(inside).some(({ dynamic }) => dynamic) ? { reason: 'unreadable-command' as const, what: 'a program whose name is computed' } : judge(quoted(args.slice(inside + 1)), deeper());
+        if (found) return found;
+      }
+
       const sends = connects(name, args, fed, here.isRerouted);
       if (sends) return { reason: 'network-command', what: sends };
+      const about = packages([fed ? [...words, UNKNOWN] : words], here) ?? doubtful(name, args, inlineCode, here.isRerouted);
+      if (about) return about;
       if (readsKeychain(name, args)) return { reason: 'credential-file', what: 'keychain' };
       if (name === 'gh' && args[0]?.text === 'auth' && args.some(({ text }) => text === 'token' || text === '--show-token' || text === '-t')) return { reason: 'credential-file', what: 'gh auth' };
       if (persists(name, args)) return { reason: 'persistence', what: name };
