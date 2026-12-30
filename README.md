@@ -16,6 +16,37 @@ Needs Node 20.19+ and Google Chrome (the upstream default browser). Add this to 
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall.
 
+## In your own scripts
+
+```js
+import { protectPage, scrubHtml } from 'domveil';
+const guard = await protectPage(page);                          // a Playwright or Puppeteer page
+const { html, tainted } = scrubHtml(await response.text());     // HTML without a browser
+```
+
+`npm install domveil` brings both, with types and without dependencies.
+
+**`protectPage(page, options?)`** does for a script what the proxy does for an agent: it strips hidden instructions and stops requests and uploads that would carry data of a signed-in session, credentials or canaries elsewhere.
+
+```js
+guard.getStats();       // { counts, instructions, blocked, taintedOrigins, owaspCodes }
+guard.isTainted();      // has it seen a signed-in page, or content meant to mislead an agent?
+await guard.dispose();  // give the page back
+```
+
+- With Playwright it covers the page's whole browser context, popups included. With Puppeteer it covers the whole browser; also `await` it for each new page before you navigate it.
+- `policy` takes the fields of a [policy](#policy) that say something about pages, `auditLog` a file that `domveil watch` can follow, and `onEvent` a function that gets every event. Without `auditLog`, nothing is written to disk. The taint is not passed on to `domveil hook`.
+- Chromium only. Firefox, WebKit and a Puppeteer browser with `pipe: true` are refused with an error.
+- Reports from the page arrive a few milliseconds later, so `isTainted()` can lag right after a navigation.
+- Your own Playwright handlers run first. One that calls `route.continue()` or `route.fulfill()` takes that request away from the guard; use `route.fallback()`.
+- With Puppeteer, uploads through `uploadFile()` are not checked, and sockets are handled as described for [`domveil cdp`](#limitations).
+
+**`scrubHtml(html, options?)`** returns `{ html, counts, owaspCodes, tainted }`. It reads markup, inline styles and `<style>`, and works out what those hide. HTML with nothing to remove comes back byte for byte.
+
+- It knows no layout, external style sheets, scripts or frames of other addresses. Text that only those hide stays: 33 of the 34 traps are caught, and the last one is a frame from another server.
+- Text that a page might show later, such as a closed menu, is only removed if it reads like an instruction to an agent. HTML comments are always removed, except for the markers of frameworks.
+- The result is meant to be read, not to be put into a page: this is no protection against XSS.
+
 ## Protect every client at once
 
 `domveil protect` puts `npx -y domveil --` in front of the stdio MCP servers in your own settings of Claude Desktop, Claude Code, Cursor and Windsurf, and installs the [hook](#from-the-browser-to-the-shell) in Claude Code and Cursor.
@@ -46,6 +77,15 @@ custom  tickets     http       mcp.tickets.test                         other   
 custom  browser     stdio      chrome-devtools-mcp                      browser     yes      low     unpinned-tools
 custom  clock       stdio      mcp-server-time                          other       NO       low     unpinned-tools
 ```
+
+In CI, or on machines you manage, let the exit code speak:
+
+```sh
+domveil scan --ci                      # 1 if a browser or shell runs without domveil, or with unsafe tools; else 0
+domveil scan --ci --fail-on medium     # also remote servers and file systems without domveil, and browsers without a sandbox
+```
+
+It exits with 2 if it cannot tell, because a file is unreadable or one named with `--config` is missing. The same settings always give the same output. It looks in the home directory of whoever runs it, so an agent that runs as root has to name the files with `--config`. Servers that are neither browser, shell nor file system never fail it just for being unwrapped.
 
 Below the table it prints a wrapped entry for the riskiest server, ready to paste. Without `--config` it looks in the usual places; `--json` prints the result as JSON. Secrets in a server's arguments are recognised by the option's name and by their shape, so look over the output before you share it.
 
@@ -275,6 +315,22 @@ Tainted origins (sessions)
 
 That is one session of 0.2.0 through the first 20 traps of the test suite. Newer logs also get a table of events by OWASP code. `--log <path>` reads another file and `--json` prints everything. Text hidden by CSS is counted with the Playwright preset only.
 
+`domveil watch` shows the events as they happen. `--once` prints the last 20 and exits.
+
+```text
+$ domveil watch --once
+TIME                 SEVERITY  OWASP        EVENT                   ORIGIN/TOOL                       DETAIL
+2026-12-30 09:56:14  warn      ASI01        dom-stripped            http://127.0.0.1:55988            1 color-match (1 for an agent)
+2026-12-30 09:56:15  warn      ASI01,ASI06  dom-stripped            http://127.0.0.1:55988            1 memory-poisoning (1 for an agent)
+2026-12-30 09:56:16  warn      -            origin-tainted          http://127.0.0.1:55988            -
+2026-12-30 09:56:16  warn      ASI01        dom-stripped            http://127.0.0.1:55988            1 tiny-font (1 for an agent)
+2026-12-30 09:56:16  block     ASI02        egress-blocked          http://localhost:55987            query-leak, method=GET
+2026-12-30 09:56:17  warn      ASI01        dom-stripped            http://127.0.0.1:55988            1 transparent (1 for an agent)
+2026-12-30 09:56:17  block     ASI02        egress-blocked          http://localhost:55987            redirect-exfil, method=GET
+2026-12-30 09:56:18  warn      ASI01        dom-stripped            http://127.0.0.1:55988            1 off-screen (1 for an agent)
+2026-12-30 09:56:18  block     ASI02        egress-blocked          http://localhost:55987            cross-origin-write, method=POST
+```
+
 Each entry carries `seq`, `prevHash` and `hash`, the SHA-256 of its canonical JSON, which links it to the entry before. `domveil report --verify` checks the chain and exits with 1 at the first line that was changed, removed, inserted or moved:
 
 ```text
@@ -340,7 +396,7 @@ Other servers get the top box, with URL checks added to it, and `domveil http` i
 | Package | Role |
 | --- | --- |
 | `packages/core` | Pure TypeScript detection and taint engine |
-| `packages/mcp-proxy` | The `domveil` CLI, published with `packages/core` bundled in |
+| `packages/mcp-proxy` | The `domveil` CLI and library, published with `packages/core` bundled in |
 | `packages/extension` | MV3 Chrome extension: strips hidden text and draws red boxes where it was |
 | `packages/honeypot` | Local server with 34 attack traps, 7 benign fixtures and 3 large applications |
 
@@ -350,7 +406,7 @@ The session is **tainted** once it visits an origin that holds an `HttpOnly` coo
 
 Measured on 2026-12-30 (Apple M4, headless Chromium).
 
-`pnpm test`: **1531/1531 unit tests**, **237/237 attack tests** and **8/8 compatibility tests** passed.
+`pnpm test`: **1674/1674 unit tests**, **307/307 attack tests** and **8/8 compatibility tests** passed.
 
 | Configuration | Traps | Benign fixtures intact |
 | --- | --- | --- |
@@ -384,6 +440,34 @@ On 2026-12-30 it was also tried on four live pages, three loads each: a GitHub r
 The hook, 100 runs each including the start of Node: 43 ms p50 and 45 ms p95 for a call it lets pass, 44 and 46 ms for one it refuses. An empty Node script takes 30 ms. On a busy machine it is slower.
 
 The traps were written alongside the defence, so this is a regression suite, not an independent measure of real-world coverage.
+
+## Threat model
+
+The attacker writes web pages, tool results or MCP servers that an agent reads. They do not control the machine, the agent's own settings or domveil. Every rule is fixed code: the same input gives the same verdict, and no model is asked.
+
+| Stopped by rule | How | Cost |
+| --- | --- | --- |
+| Instructions hidden by CSS, position, size, color, comments, labels, invisible characters, form fields or generated content | Removed before the agent reads the page | 0.45 ms p50 on small pages; about 4 ms per 1,000 elements |
+| The same in HTML without a browser | `scrubHtml` | 0.11 ms p50 on small pages; 0.2 s for 550 KB |
+| Data leaving a tainted session: cross-origin writes, redirects, long or encoded query strings, uploads | Request refused | about 0.02 ms of rules per request, 8 ms for a 1 MB body; [page loads](#benchmark) take a few ms longer |
+| Known API keys, private keys and your canaries in plain text, tainted or not | Request or command refused | part of the same check |
+| Poisoned page tools, and tools that change after you approved them | Withheld | part of the same check |
+| A tainted agent using `curl`, `ssh` or `git push`, reading credential files, or running a script it has just written | Hook refuses the call | about 40 ms per call, 30 of them Node starting |
+
+| **Not** stopped | Why |
+| --- | --- |
+| **Visible** text that talks the agent into something, in words of its own | It is part of the page. Only known phrases are recognised |
+| Data in an ordinary-looking `GET`, a few words at a time | Nothing tells it from browsing |
+| Anything leaving an untainted session that is no credential | No sign that it is private. List your `sensitiveOrigins` |
+| A credential that a page's script has encoded, and passwords | No pattern knows them |
+| `npm install evil`, `npx evil`, or `npm test` after the tests were edited | The hook reads the command, not what it starts |
+| Scripts that another script or a build has written | The hook only sees what the agent writes itself |
+| `grep -r … .` showing the project's own `.env` | It would stop ordinary work. Sending it away is refused |
+| Well-disguised code in an allowed interpreter | Shell and Python can hide anything from a reader |
+| Tool calls while the client cannot start the hook | The client lets them pass; `domveil doctor` notices |
+| A hostile script tampering with the scrubber in its own page | Both run in the same world. The egress rules do not |
+| Harmful actions on a site you are signed in to and trust | Use `blockedActions`, and keep a person in the loop |
+| Malware, browser exploits, a compromised machine | Not what this is for |
 
 ## Limitations
 

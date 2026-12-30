@@ -15,14 +15,18 @@
   "engines": {
     "node": ">=20.19.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "domveil": "./dist/cli.js"
   },
   "exports": {
     ".": {
       "domveil-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
@@ -33,8 +37,13 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
+    "@types/color-name": "2.0.0",
     "@types/node": "20.19.43",
     "@types/ws": "8.18.2",
+    "color-name": "2.1.1",
+    "css-select": "7.0.0",
+    "css-what": "8.0.0",
+    "parse5": "8.1.1",
     "playwright-core": "1.65.2",
     "vite": "8.4.6",
     "ws": "8.23.4"

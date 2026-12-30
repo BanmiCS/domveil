@@ -11,18 +11,28 @@ import { commandId, programOf } from './serverId.js';
 import { formatTable, printable } from './table.js';
 
 export const SCAN_USAGE = `Usage: domveil scan [--config <path>] [--json]
+       domveil scan --ci [--fail-on <high|medium>] [--config <path>] [--json]
 
 Lists the MCP servers in the settings of Claude Desktop, Claude Code, Cursor and Windsurf, and flags those that run
 without protection. Nothing is changed, and the values of "env" and "headers" are never read out.
 
   --config <path>                       look at this file instead; can be given more than once
-  --json                                print the result as JSON`;
+  --json                                print the result as JSON
+  --ci                                  exit 1 if a server is at risk, 0 if none is, and 2 if that cannot be told
+                                        because a file is unreadable, or one named with --config is missing
+  --fail-on <high|medium>               risk that counts with --ci (default: high). High: a browser or shell without
+                                        domveil, or unsafe tools allowed. Medium: also remote servers and file
+                                        systems without domveil, and browsers without their sandbox`;
 
 export interface ScanOptions {
   /** Unset for the usual places. */
   readonly configs?: readonly string[];
   readonly json: boolean;
+  /** Set with --ci: the lowest risk that fails. */
+  readonly failOn?: FailOn;
 }
+
+export type FailOn = 'high' | 'medium';
 
 export type RiskFlag =
   | 'unwrapped-browser'
@@ -80,16 +90,22 @@ const isObject = (value: unknown): value is Json => typeof value === 'object' &&
 export function parseScanArgs(args: readonly string[]): ScanOptions {
   const configs: string[] = [];
   let json = false;
+  let ci = false;
+  let failOn: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === '--json') json = true;
+    else if (arg === '--ci') ci = true;
+    else if (arg === '--fail-on' || arg.startsWith('--fail-on=')) failOn = arg === '--fail-on' ? (args[(index += 1)] ?? '') : arg.slice('--fail-on='.length);
     else if (arg === '--config' || arg.startsWith('--config=')) {
       const value = arg === '--config' ? args[(index += 1)] : arg.slice('--config='.length);
       if (!value || value.startsWith('--')) throw new Error('--config needs a path');
       configs.push(resolve(value));
     } else throw new Error(`unknown option: ${arg}; see domveil scan --help`);
   }
-  return { json, ...(configs.length > 0 ? { configs } : {}) };
+  if (failOn !== undefined && !ci) throw new Error('--fail-on only means something together with --ci');
+  if (failOn !== undefined && failOn !== 'high' && failOn !== 'medium') throw new Error(`--fail-on must be high or medium, not "${failOn}"`);
+  return { json, ...(configs.length > 0 ? { configs } : {}), ...(ci ? { failOn: failOn ?? 'high' } : {}) };
 }
 
 // --- Settings files ---
@@ -381,7 +397,44 @@ export function formatScan({ servers, files, suggestion }: ScanResult, named: bo
   return lines.join('\n');
 }
 
-export function runScan({ configs, json }: ScanOptions): void {
+// --- For CI and device management ---
+
+export interface Verdict {
+  readonly failOn: FailOn;
+  /** 0 is clean, 1 found something, 2 could not look everywhere. */
+  readonly exitCode: 0 | 1 | 2;
+  readonly matches: readonly ScannedServer[];
+  readonly servers: readonly ScannedServer[];
+  readonly files: ScanResult['files'];
+}
+
+/** The same settings always give the same output, whatever order a client wrote them in. */
+export function judgeScan({ servers, files }: ScanResult, failOn: FailOn, named: boolean): Verdict {
+  const keyOf = ({ config, project = '', name }: ScannedServer): string => JSON.stringify([config, project, name]);
+  const sorted = [...servers].sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : 1));
+  const matches = sorted.filter(({ risk }) => risk === 'high' || risk === failOn);
+  const isIncomplete = files.some(({ status }) => status === 'unreadable' || (status === 'missing' && named));
+  return { failOn, exitCode: matches.length > 0 ? 1 : isIncomplete ? 2 : 0, matches, servers: sorted, files };
+}
+
+export function formatVerdict({ failOn, exitCode, matches, servers, files }: Verdict, named: boolean): string {
+  const summary = {
+    0: `PASS: no server is at ${failOn === 'high' ? 'high' : 'medium or high'} risk`,
+    1: `FAIL: ${matches.length} of ${servers.length} at ${failOn === 'high' ? 'high' : 'medium or high'} risk: ${matches.map(({ name, client }) => `${printable(name, MAX_CELL)} (${client})`).join(', ')}`,
+    2: 'INCOMPLETE: not every settings file could be read, so this proves nothing',
+  }[exitCode];
+  return `${formatScan({ servers, files }, named)}\n${summary}`;
+}
+
+/** Returns the exit code. */
+export function runScan({ configs, json, failOn }: ScanOptions): number {
   const result = scan(configs ? { configs } : {});
-  console.log(json ? JSON.stringify(result, null, 2) : formatScan(result, configs !== undefined));
+  const named = configs !== undefined;
+  if (failOn === undefined) {
+    console.log(json ? JSON.stringify(result, null, 2) : formatScan(result, named));
+    return 0;
+  }
+  const verdict = judgeScan(result, failOn, named);
+  console.log(json ? JSON.stringify(verdict, null, 2) : formatVerdict(verdict, named));
+  return verdict.exitCode;
 }

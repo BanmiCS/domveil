@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createPins } from '../src/pins.js';
-import { clientConfigs, formatScan, hideSecrets, parseScanArgs, scan, type ScannedServer } from '../src/scan.js';
+import { clientConfigs, formatScan, formatVerdict, hideSecrets, judgeScan, parseScanArgs, scan, type ScannedServer } from '../src/scan.js';
 import { commandId } from '../src/serverId.js';
 
 const SECRET = 'hunter2-hunter2-hunter2';
@@ -152,4 +152,52 @@ it('parses its arguments', () => {
   expect(parseScanArgs([])).toEqual({ json: false });
   expect(parseScanArgs(['--json', '--config', '/a', '--config=/b'])).toEqual({ json: true, configs: ['/a', '/b'] });
   for (const args of [['--config'], ['--config', '--json'], ['--fix'], ['/a']]) expect(() => parseScanArgs(args)).toThrow();
+});
+
+describe('for CI', () => {
+  const verdict = (configs: string[], failOn: 'high' | 'medium' = 'high') => judgeScan(scan({ configs }), failOn, true);
+
+  it.each<[string, object, 0 | 1, 0 | 1]>([
+    ['an unwrapped browser', npx('@playwright/mcp'), 1, 1],
+    ['an unwrapped shell', npx('desktop-commander'), 1, 1],
+    ['unsafe tools in domveil', npx('domveil', '--domveil-allow-unsafe-tools'), 1, 1],
+    ['an unwrapped file system', npx('server-filesystem', '/x'), 0, 1],
+    ['a remote server', { url: 'https://mcp.test/v1' }, 0, 1],
+    ['a wrapped browser', npx('domveil'), 0, 0],
+    ['something harmless', npx('mcp-server-time'), 0, 0],
+  ])('%s', (_name, server, high, medium) => {
+    const path = config({ x: server });
+    expect(verdict([path]).exitCode).toBe(high);
+    expect(verdict([path], 'medium').exitCode).toBe(medium);
+  });
+
+  it('says that it could not look everywhere, unless it found something anyway', () => {
+    const broken = join(directory, 'broken-ci.json');
+    writeFileSync(broken, '{');
+    const missing = join(directory, 'missing.json');
+    expect(verdict([broken]).exitCode).toBe(2);
+    expect(verdict([missing]).exitCode).toBe(2);
+    expect(verdict([broken, config({ x: npx('@playwright/mcp') })]).exitCode).toBe(1);
+    // Nobody has all the clients.
+    expect(judgeScan(scan({}, [{ client: 'Cursor', path: missing }]), 'high', false).exitCode).toBe(0);
+    expect(formatVerdict(verdict([broken]), true)).toMatch(/not valid JSON\nINCOMPLETE: /);
+  });
+
+  it('prints the same whatever the order, and nothing to paste', () => {
+    const servers = { b: npx('@playwright/mcp'), a: npx('desktop-commander'), c: npx('mcp-server-time') };
+    const path = config(servers);
+    const before = formatVerdict(verdict([path]), true);
+    writeFileSync(path, JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).reverse()) }));
+    expect(formatVerdict(verdict([path]), true)).toBe(before);
+    expect(before.split('\n').at(-1)).toBe('FAIL: 2 of 3 at high risk: a (custom), b (custom)');
+    expect(before).not.toContain('replace its entry');
+    expect(formatVerdict(verdict([config({ x: npx('domveil') })], 'medium'), true)).toMatch(/\nPASS: no server is at medium or high risk$/);
+  });
+
+  it('parses its arguments', () => {
+    expect(parseScanArgs(['--ci'])).toEqual({ json: false, failOn: 'high' });
+    expect(parseScanArgs(['--fail-on=medium', '--ci'])).toEqual({ json: false, failOn: 'medium' });
+    expect(parseScanArgs(['--ci', '--fail-on', 'high', '--json'])).toEqual({ json: true, failOn: 'high' });
+    for (const args of [['--fail-on', 'high'], ['--ci', '--fail-on'], ['--ci', '--fail-on', 'low'], ['--ci=yes']]) expect(() => parseScanArgs(args)).toThrow();
+  });
 });

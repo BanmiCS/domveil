@@ -1,10 +1,11 @@
 // Bundles the CLI into dist/ with nothing left to install: @domveil/core is private and compiled in.
 // Core is linked from the workspace root rather than listed in package.json, which is published as it is.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { createRequire, isBuiltin } from 'node:module';
-import { dirname, join } from 'node:path';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, defaultClientConditions, defaultServerConditions } from 'vite';
+import { buildTypes } from './build-types.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -73,7 +74,18 @@ const own = new Set(chunks.map(({ fileName }) => fileName));
 const unresolved = chunks.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]).filter((id) => !own.has(id) && !isBuiltin(id));
 if (unresolved.length > 0) throw new Error(`the bundle is not standalone, it imports ${unresolved.join(', ')}`);
 
-// ws is compiled in, and its license asks to be passed on.
-const require = createRequire(import.meta.url);
-const wsLicense = readFileSync(join(dirname(require.resolve('ws/package.json')), 'LICENSE'), 'utf8');
-writeFileSync(join(root, 'dist/THIRD_PARTY_LICENSES.txt'), `This package contains ws (https://github.com/websockets/ws):\n\n${wsLicense}`);
+buildTypes(root, join(root, 'dist'));
+
+// These are compiled in, and their licenses ask to be passed on.
+const files = new Map();
+for (const id of new Set(chunks.flatMap(({ moduleIds }) => moduleIds))) {
+  const [, folder, name] = /^\0?(.*\/node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(id) ?? [];
+  if (folder !== undefined) files.set(name, folder);
+}
+const licenses = [...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => {
+  const file = readdirSync(folder).find((entry) => /^licen[cs]e(?:\.(?:md|txt))?$/i.test(entry));
+  if (!file) throw new Error(`${name} is compiled in, but comes without a license to pass on`);
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  return `${name} ${manifest.version} (${manifest.license})\n\n${readFileSync(join(folder, file), 'utf8').trim()}\n`;
+});
+writeFileSync(join(root, 'dist/THIRD_PARTY_LICENSES.txt'), `This package contains:\n\n${licenses.join(`\n${'-'.repeat(80)}\n\n`)}`);

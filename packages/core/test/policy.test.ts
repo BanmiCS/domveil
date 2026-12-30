@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compileOrigins, createTaintWall, DEFAULT_POLICY, isCdpMethodBlocked, isToolBlocked, parsePolicy, scrubToolPayload, webmcpAccess } from '../src/index.js';
+import { compileOrigins, createTaintWall, DEFAULT_POLICY, isCdpMethodBlocked, isToolBlocked, owaspCodes, parsePolicy, scrubToolPayload, webmcpAccess } from '../src/index.js';
 
 describe('compileOrigins', () => {
   it.each([
@@ -152,4 +152,9 @@ describe('fields for credentials and DevTools methods', () => {
     expect(() => parsePolicy({ canaries: ['hunter2'] })).toThrow(expect.not.stringContaining('hunter2') as never);
     expect(() => parsePolicy({ canaries: ['hunter2'] })).toThrow('at least');
   });
+});
+
+it('a poisoned page tool counts as a supply chain problem, and a refused one as misuse', () => {
+  expect(owaspCodes('webmcp-blocked', { reason: 'poisoned-schema' })).toEqual(['ASI01', 'ASI04']);
+  expect(owaspCodes('webmcp-blocked', { reason: 'mutating-tool-in-tainted-session' })).toEqual(['ASI02']);
 });

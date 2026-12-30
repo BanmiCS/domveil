@@ -59,21 +59,32 @@ export interface Settings {
 }
 
 export const USAGE = `Usage: domveil [domveil options] [@playwright/mcp options]
-       domveil [domveil options] -- <command> [args]   wrap any stdio MCP server
-       domveil cdp --upstream <url> [options]          protect any DevTools client; see domveil cdp --help
-       domveil http --upstream <url> [options]         protect a remote MCP server; see domveil http --help
-       domveil scan [--config <path>] [--json]         look for unprotected MCP servers in your client configs
-       domveil protect [--apply | --undo latest]       wrap them and install the hook below; shows what it would do first
-       domveil hook --client <claude|cursor>           PreToolUse/PostToolUse hook; see domveil hook --help
-       domveil taint status | clear                    whether a browser session has tainted your coding agents
-       domveil trust list | add | remove               origins that may always receive data; see domveil trust --help
-       domveil doctor [--json]                         check that all of it works, and how fast
-       domveil pins list | diff | approve | reset      review tools that changed; see domveil pins --help
-       domveil init [--force]                          write a starter ${POLICY_FILE}
-       domveil report [--log <path>] [--json]          summarize the audit log
-       domveil report --verify [--log <path>]          check its hash chain; exits 1 if it was changed
-       domveil bench-public [--out <path>]             run the public benchmark (in a checkout of the repository)
+       domveil <command> [options]                     most commands explain themselves with --help
 
+Protect & Audit
+  protect [--apply | --undo latest]     wrap your MCP servers and install the hook; shows what it would do first
+  scan [--config <path>] [--json]       look for unprotected MCP servers in your client configs
+  scan --ci [--fail-on <high|medium>]   the same for CI and device management: exits 1 if there are any
+  doctor [--json]                       check that all of it works, and how fast
+  watch [--audit-log <path>] [--once]   follow the audit log in the terminal
+  report [--log <path>] [--json]        summarize the audit log
+  report --verify [--log <path>]        check its hash chain; exits 1 if it was changed
+  bench-public [--out <path>]           run the public benchmark (in a checkout of the repository)
+
+Proxies & Hooks
+  [options]                             wrap @playwright/mcp; this is what runs without a command
+  [options] -- <command> [args]         wrap any stdio MCP server
+  http --upstream <url>                 protect a remote MCP server
+  cdp --upstream <url>                  protect any DevTools client
+  hook --client <claude|cursor>         PreToolUse/PostToolUse hook for coding agents
+
+Manage State
+  init [--force]                        write a starter ${POLICY_FILE}
+  trust list | add | remove             origins that may always receive data
+  pins list | diff | approve | reset    review tools that changed
+  taint status | clear                  whether a browser session has tainted your coding agents
+
+Options
   --domveil-preset=<name>               playwright (default), chrome-devtools or generic
   --domveil-policy=<path>               JSON policy; ./${POLICY_FILE} is found by itself, but can then
                                         only tighten protection, not loosen it

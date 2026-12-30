@@ -13,7 +13,6 @@ import { startHttpProxy } from './httpProxy.js';
 import { createFilter } from './filter.js';
 import { DOCTOR_USAGE, parseDoctorArgs, runDoctor } from './doctor.js';
 import { HOOK_USAGE, runHook } from './hook.js';
-import { initScriptPath } from './index.js';
 import { frameScriptPath } from './scriptlessFrames.js';
 import { writeStarterPolicy } from './init.js';
 import { onLine } from './lines.js';
@@ -22,6 +21,7 @@ import { createPins, DEFAULT_PINS, parsePinsArgs, PINS_USAGE, type Pins } from '
 import { runPins } from './pinsReport.js';
 import { parseProtectArgs, PROTECT_USAGE, runProtect } from './protect.js';
 import { parseReportArgs, printReport } from './report.js';
+import { initScriptPath } from './scriptPaths.js';
 import { parseScanArgs, runScan, SCAN_USAGE } from './scan.js';
 import { commandId, urlId } from './serverId.js';
 import { openSession, type Session } from './session.js';
@@ -30,6 +30,7 @@ import { parseTaintArgs, runTaint, TAINT_USAGE } from './taintFile.js';
 import { parseTrustArgs, runTrust, TRUST_USAGE } from './trust.js';
 import { createUrlGuard, type UrlGuard } from './urlGuard.js';
 import { VERSION } from './version.js';
+import { parseWatchArgs, runWatch, WATCH_USAGE } from './watch.js';
 
 /** MCP clients kill a server that takes much longer than this to exit. */
 const DELIVERY_DEADLINE_MS = 1500;
@@ -206,6 +207,7 @@ const HELP: ReadonlyMap<string, string> = new Map([
   ['scan', SCAN_USAGE],
   ['taint', TAINT_USAGE],
   ['trust', TRUST_USAGE],
+  ['watch', WATCH_USAGE],
 ]);
 
 async function main(args: readonly string[]): Promise<void> {
@@ -227,7 +229,8 @@ async function main(args: readonly string[]): Promise<void> {
   else if (own[0] === 'http') await runHttp(parseHttpOptions(args.slice(1)));
   else if (own[0] === 'pins') runPins(parsePinsArgs(own.slice(1)));
   else if (own[0] === 'doctor') process.exitCode = (await runDoctor(parseDoctorArgs(own.slice(1)))) ? 0 : 1;
-  else if (own[0] === 'scan') runScan(parseScanArgs(own.slice(1)));
+  else if (own[0] === 'scan') process.exitCode = runScan(parseScanArgs(own.slice(1)));
+  else if (own[0] === 'watch') await runWatch(parseWatchArgs(own.slice(1)));
   else if (own[0] === 'protect') runProtect(parseProtectArgs(own.slice(1)));
   else if (own[0] === 'taint') runTaint(parseTaintArgs(own.slice(1)));
   else if (own[0] === 'trust') runTrust(parseTrustArgs(own.slice(1)));
@@ -235,7 +238,9 @@ async function main(args: readonly string[]): Promise<void> {
   else run(parseOptions(args, process.env));
 }
 
-main(process.argv.slice(2)).catch((error: unknown) => {
+const given = process.argv.slice(2);
+main(given).catch((error: unknown) => {
   notice(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  // For `scan --ci`, 1 means that it found something.
+  process.exitCode = given[0] === 'scan' && given.includes('--ci') ? 2 : 1;
 });

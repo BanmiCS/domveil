@@ -26,11 +26,13 @@ function networkOrigin(url: string): string | undefined {
   return URL.canParse(url) ? (originOf(url) ?? undefined) : undefined;
 }
 
-/** Filters what `frame.webmcp` lists and refuses the calls. Upstream uses nothing else to reach page tools. */
-export function guardPageTools(context: BrowserContext, wall: TaintWall, { onEvent, enforce = true }: PageToolWallOptions): void {
+/** Filters what `frame.webmcp` lists and refuses the calls. Upstream uses nothing else to reach page tools. Returns what ends it. */
+export function guardPageTools(context: BrowserContext, wall: TaintWall, { onEvent, enforce = true }: PageToolWallOptions): () => void {
   const reported = new Set<string>();
+  let isOff = false;
 
   const allows = (frame: Frame, tool: PageTool): boolean => {
+    if (isOff) return true;
     const origin = networkOrigin(documentUrl(frame));
     const topOrigin = networkOrigin(frame.page().url());
     const poisoned = webmcpGuard({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }).quarantined;
@@ -74,4 +76,8 @@ export function guardPageTools(context: BrowserContext, wall: TaintWall, { onEve
   };
   context.pages().forEach(watch);
   context.on('page', watch);
+  return () => {
+    isOff = true;
+    context.off('page', watch);
+  };
 }

@@ -8,15 +8,27 @@ A deterministic firewall for AI browser agents. It wraps [`@playwright/mcp`](htt
 
 Use it *instead of* your `@playwright/mcp` entry, not next to it: an agent with both can bypass the firewall. Needs Node 20.19+ and Google Chrome. The package has no dependencies; it starts `@playwright/mcp@latest` through `npx`.
 
+In your own scripts, for Playwright or Puppeteer pages and for HTML without a browser:
+
+```js
+import { protectPage, scrubHtml } from 'domveil';
+const guard = await protectPage(page);
+const { html, tainted } = scrubHtml(await response.text());
+```
+
+`guard` has `getStats()`, `isTainted()` and `dispose()`. `protectPage` needs Chromium and covers the whole browser context, or with Puppeteer the whole browser. `scrubHtml` reads markup and inline or `<style>` CSS only, and is no protection against XSS.
+
 Any other stdio MCP server goes after `--`, with less depth: domveil then only sees what crosses stdio, and only `sensitiveOrigins` taint a session.
 
 ```sh
 domveil --domveil-sensitive-origins=https://bank.example -- npx -y chrome-devtools-mcp@latest
 domveil scan      # list unprotected MCP servers in your client settings; changes nothing
+domveil scan --ci    # exit 1 if one of high risk is among them; --fail-on medium is stricter
 domveil protect   # show how to wrap them all and install the hook; --apply does it, --undo latest reverts it
 domveil doctor    # check that all of it works, and how fast the hook answers
 domveil init      # write a starter domveil.policy.json
 domveil report    # summarize the audit log
+domveil watch     # follow the audit log; --once prints the last 20 events
 domveil report --verify    # check its hash chain; exits with 1 if a line was changed or removed
 ```
 
@@ -66,6 +78,6 @@ A `domveil.policy.json` in the working directory is found by itself, but can the
 | `--domveil-server=<path>` | Run a pinned `cli.js` instead of the latest release |
 | `--domveil-allow-unsafe-tools` | Expose tools that run arbitrary code and bypass the firewall |
 
-Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions.
+Other options are passed to the wrapped server. This is a defence layer, not a guarantee: keep human approval on sensitive actions. It does not stop visible text that talks an agent into something, data in ordinary-looking `GET`s, or packages and scripts that an allowed command starts; the [threat model](https://github.com/ab4nmi/domveil#threat-model) has the whole list.
 
 MIT

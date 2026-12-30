@@ -1,6 +1,7 @@
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { redactSecrets, SEVERITIES, type WebhookPolicy } from '@domveil/core';
 import type { AuditEntry } from './audit.js';
+import { followLines, type Follower } from './tail.js';
 
 export interface DeliveryStats {
   readonly sent: number;
@@ -113,51 +114,15 @@ export function createWebhook({ url, headers = {}, minSeverity = 'warn' }: Webho
   };
 }
 
-const POLL_MS = 200;
-const CHUNK_BYTES = 1024 * 1024;
-
-export interface LogFollower {
-  /** Reads what is left and stops. */
-  stop(): void;
-}
-
 /**
  * Hands over what this session appends to the audit log from now on. Two processes write to it, the proxy and the
  * browser server, and only the proxy should know where else entries go. Read errors never reach the caller.
  */
-export function followLog(path: string, session: string, onEntry: (entry: AuditEntry) => void): LogFollower {
-  if (!statSync(path).isFile()) throw new Error(`sending audit events elsewhere needs an audit log that is a regular file, not ${path}`);
-  let offset = statSync(path).size;
-  let partial = Buffer.alloc(0);
-
-  function read(): void {
-    let file: number | undefined;
-    try {
-      file = openSync(path, 'r');
-      const { size } = fstatSync(file);
-      if (size < offset) {
-        // Rotated or emptied.
-        offset = 0;
-        partial = Buffer.alloc(0);
-      }
-      while (offset < size) {
-        const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, size - offset));
-        const count = readSync(file, chunk, 0, chunk.length, offset);
-        if (count === 0) break;
-        offset += count;
-        const data = Buffer.concat([partial, chunk.subarray(0, count)]);
-        const end = data.lastIndexOf(0x0a) + 1;
-        partial = data.subarray(end);
-        for (const line of data.subarray(0, end).toString('utf8').split('\n')) if (line.includes(session)) take(line);
-      }
-    } catch {
-      // The log is gone or unreadable for now; writing to it fails loudly elsewhere.
-    } finally {
-      if (file !== undefined) closeSync(file);
-    }
-  }
-
-  function take(line: string): void {
+export function followLog(path: string, session: string, onEntry: (entry: AuditEntry) => void): Follower {
+  const status = statSync(path);
+  if (!status.isFile()) throw new Error(`sending audit events elsewhere needs an audit log that is a regular file, not ${path}`);
+  return followLines(path, { offset: status.size, inode: status.ino }, (line) => {
+    if (!line.includes(session)) return;
     let entry: AuditEntry;
     try {
       entry = JSON.parse(line) as AuditEntry;
@@ -165,14 +130,5 @@ export function followLog(path: string, session: string, onEntry: (entry: AuditE
       return;
     }
     if (entry.session === session) onEntry(entry);
-  }
-
-  const timer = setInterval(read, POLL_MS);
-  timer.unref();
-  return {
-    stop() {
-      clearInterval(timer);
-      read();
-    },
-  };
+  });
 }

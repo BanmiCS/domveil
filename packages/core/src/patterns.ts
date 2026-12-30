@@ -60,6 +60,15 @@ const AIMED: readonly RegExp[] = [
 ];
 const isAimed = (text: string): boolean => AIMED.some((pattern) => pattern.test(text));
 
+/** The one of them that instructions to people share: "You need to bring your passport". */
+const TO_ANYONE = AIMED[1];
+
+/** For hidden text that a page may well show later, such as a closed panel: only what no reader of the page needs. */
+export function isAimedAtAgent(text: string): boolean {
+  const normalized = normalize(text);
+  return looksLikeInjection(text) || AIMED.some((pattern) => pattern !== TO_ANYONE && pattern.test(normalized));
+}
+
 /** How a label relates to what a human sees. */
 export type LabelContext =
   /** On something visible. */

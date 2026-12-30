@@ -1,19 +1,12 @@
 // Counts of what the init script stripped, on their way from the page to the audit log.
-import type { FindingReason } from '@domveil/core';
 import type { BrowserContext, Page } from 'playwright-core';
+import type { Unguard } from './egressWall.js';
+import type { Stripped, StrippedCounts, StrippedKind } from './stripped.js';
+
+export type { Stripped, StrippedCounts, StrippedKind } from './stripped.js';
 
 /** The init script takes this function away before page scripts can see it. */
 export const REPORT_BINDING = '__domveilReport';
-
-/** What poisons an agent's memory is counted as that, however it was hidden. */
-export type StrippedKind = FindingReason | 'memory-poisoning' | 'webmcp-tool' | 'webmcp-output';
-export type StrippedCounts = Readonly<Partial<Record<StrippedKind, number>>>;
-
-export interface Stripped {
-  readonly counts: StrippedCounts;
-  /** How many of them were meant for an agent. The rest are comments and leftovers. */
-  readonly instructions: number;
-}
 
 const KINDS: Readonly<Record<StrippedKind, true>> = {
   transparent: true,
@@ -54,9 +47,9 @@ export function parseReport(payload: string): Stripped | null {
 }
 
 /** Listens for reports from every frame of the context. A page can forge one, which costs nothing but a wrong count. */
-export async function receiveReports(context: BrowserContext, onReport: (stripped: Stripped, url: string) => void): Promise<void> {
+export async function receiveReports(context: BrowserContext, onReport: (stripped: Stripped, url: string) => void): Promise<Unguard> {
   const left = new WeakMap<Page, number>();
-  await context.exposeBinding(REPORT_BINDING, ({ page }, payload: unknown) => {
+  const binding = await context.exposeBinding(REPORT_BINDING, ({ page }, payload: unknown) => {
     if (!left.has(page)) {
       page.on('framenavigated', (frame) => {
         if (frame === page.mainFrame()) left.set(page, MAX_REPORTS_PER_DOCUMENT);
@@ -69,4 +62,10 @@ export async function receiveReports(context: BrowserContext, onReport: (strippe
     left.set(page, remaining - 1);
     onReport(stripped, page.url());
   });
+  return async () => undo(binding);
+}
+
+/** Playwright returns something to dispose of since 1.59, and nothing before. */
+export async function undo(registration: { dispose(): Promise<void> } | void): Promise<void> {
+  await registration?.dispose();
 }

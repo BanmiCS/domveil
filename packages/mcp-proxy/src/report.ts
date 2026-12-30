@@ -38,7 +38,7 @@ export interface Report {
   readonly invalidLines: number;
 }
 
-const DEFAULT_LOG = join(homedir(), '.domveil', 'audit.jsonl');
+export const DEFAULT_LOG = join(homedir(), '.domveil', 'audit.jsonl');
 const MAX_ROWS = 10;
 const MAX_LABEL = 48;
 

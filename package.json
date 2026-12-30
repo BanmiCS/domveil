@@ -28,6 +28,7 @@
     "@types/node": "20.19.43",
     "@domveil/core": "workspace:*",
     "@domveil/honeypot": "workspace:*",
+    "puppeteer-core": "26.3.0",
     "typescript": "7.1.2",
     "domveil": "workspace:*",
     "vite": "8.4.6",

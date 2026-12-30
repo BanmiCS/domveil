@@ -1,6 +1,7 @@
 export * from './actionGuard.js';
 export * from './commandGuard.js';
 export * from './dlp.js';
+export * from './findings.js';
 export * from './frameLink.js';
 export * from './liveScrub.js';
 export * from './origins.js';

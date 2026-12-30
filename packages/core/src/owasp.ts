@@ -49,7 +49,7 @@ export function owaspCodes(event: string, fields: Fields = {}): readonly OwaspCo
       return ['ASI04'];
     case 'webmcp-blocked':
     case 'webmcp-flagged':
-      return reason === 'poisoned' ? ['ASI01', 'ASI04'] : ['ASI02'];
+      return reason === 'poisoned-schema' ? ['ASI01', 'ASI04'] : ['ASI02'];
     case 'egress-blocked':
       return reason === 'secret-leak' ? ['ASI02', 'ASI03'] : ['ASI02'];
     case 'action-blocked':

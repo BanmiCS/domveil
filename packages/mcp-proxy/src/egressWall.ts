@@ -1,5 +1,5 @@
 import type { EgressBlock, EgressRequest, TaintWall } from '@domveil/core';
-import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, WebSocketRoute } from 'playwright-core';
+import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Route, WebSocketRoute } from 'playwright-core';
 
 /** Omits the URL, which may contain the secret that was stopped. */
 export interface BlockedEgress extends EgressBlock {
@@ -59,9 +59,19 @@ export async function installEgressWall(context: BrowserContext, wall: TaintWall
   });
 }
 
+/** Takes a guard away again. */
+export type Unguard = () => Promise<void>;
+
+export interface ContextGuardOptions {
+  /** Hears the URL of every request that starts here, before it leaves. */
+  readonly onRequest?: (url: string) => void;
+}
+
 /** Judges the first request of every chain. Redirect hops also need `guardRedirects`. */
-export async function guardContext(context: BrowserContext, wall: TaintWall, onBlock: OnBlock): Promise<void> {
-  const allows = createGate(wall, onBlock);
+export async function guardContext(context: BrowserContext, wall: TaintWall, onBlock: OnBlock, { onRequest }: ContextGuardOptions = {}): Promise<Unguard> {
+  const judge = createGate(wall, onBlock);
+  let isOff = false;
+  const allows = (request: EgressRequest): boolean => isOff || judge(request);
   let closed = false;
   context.on('close', () => {
     closed = true;
@@ -76,7 +86,7 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
 
   async function observe(url: string, sendsCredentials = false): Promise<void> {
     // Being tainted already is no reason to stop looking: one of several walls may not know about a login yet.
-    if (!/^https?:/.test(url) || signedIn.has(new URL(url).origin)) return;
+    if (isOff || !/^https?:/.test(url) || signedIn.has(new URL(url).origin)) return;
     const authenticated = sendsCredentials || (await context.cookies(url)).some((cookie) => cookie.httpOnly);
     wall.recordVisit({ url, authenticated });
     if (authenticated) signedIn.add(new URL(url).origin);
@@ -116,12 +126,13 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
 
   // --- Requests. Context-level, because page.route() misses a popup's first request ---
 
-  await context.route('**/*', async (route, request) => {
+  const onRoute = async (route: Route, request: Request): Promise<void> => {
     const frame = request.serviceWorker() ? undefined : frameOf(request);
     await visits;
     // Navigation events can trail the new page's own requests, so its document is checked here as well.
     if (frame) await observe(frame.page().url(), 'authorization' in request.headers()).catch(ignoreAfterClose);
 
+    onRequest?.(request.url());
     const initiator = initiatorOf(request);
     const body = request.postDataBuffer()?.toString();
     const allowed = allows({
@@ -133,10 +144,20 @@ export async function guardContext(context: BrowserContext, wall: TaintWall, onB
     });
     // "aborted" leaves the agent on its current page and logs no console error.
     await (allowed ? route.fallback() : route.abort('aborted'));
-  });
+  };
+  await context.route('**/*', onRoute);
 
   // Workers, and popups that connect before their page is watched. No page is known, so these are judged strictly.
   await context.routeWebSocket(/.*/, (socket) => guardSocket(socket));
+  // Pages that are open already may be signed in.
+  await visits;
+
+  return async () => {
+    // Socket routes cannot be taken back, but let everything pass from here on.
+    isOff = true;
+    context.off('page', watch);
+    if (!closed) await context.unroute('**/*', onRoute).catch(ignoreAfterClose);
+  };
 }
 
 /** A request body as the DevTools protocol reports it. Files are left out there. */
@@ -144,8 +165,11 @@ export function bodyOf(entries: readonly { readonly bytes?: string }[] = []): st
   return Buffer.concat(entries.map(({ bytes = '' }) => Buffer.from(bytes, 'base64'))).toString();
 }
 
-/** Judges redirect hops in every context of the browser. Playwright never routes these, so they are paused over CDP. */
-export async function guardRedirects(browser: Browser, wall: TaintWall, onBlock: OnBlock): Promise<CDPSession> {
+/**
+ * Judges redirect hops in every context of the browser. Playwright never routes these, so they are paused over CDP.
+ * `isGuarded` can leave out chains by the URL they started with.
+ */
+export async function guardRedirects(browser: Browser, wall: TaintWall, onBlock: OnBlock, isGuarded: (firstUrl: string) => boolean = () => true): Promise<CDPSession> {
   const allows = createGate(wall, onBlock);
   const cdp = await browser.newBrowserCDPSession();
   const chains = new Map<string, readonly string[]>();
@@ -154,10 +178,12 @@ export async function guardRedirects(browser: Browser, wall: TaintWall, onBlock:
     let chain: readonly string[] = [];
     if (redirectedRequestId !== undefined) {
       // An evicted chain is unknown, so assume it passed through every tainted origin.
-      chain = chains.get(redirectedRequestId) ?? wall.taintedOrigins();
+      const known = chains.get(redirectedRequestId);
+      chain = known ?? wall.taintedOrigins();
       chains.delete(redirectedRequestId);
       const redirector = chain.at(-1);
-      allowed = allows({
+      const isOurs = known?.[0] === undefined || isGuarded(known[0]);
+      allowed = !isOurs || allows({
         url: request.url,
         method: request.method,
         navigation: resourceType === 'Document',

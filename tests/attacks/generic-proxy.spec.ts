@@ -156,7 +156,9 @@ test('enforce mode stops what audit mode only logs', async ({ start }) => {
   ]);
   expect(enforced.audit().some(({ enforced: flag }) => flag === false)).toBe(false);
   expect(enforced.audit()).toContainEqual(expect.objectContaining({ event: 'origin-tainted', origin: BANK }));
-  expect(JSON.stringify(enforced.audit())).not.toContain('4231');
+  // The digits also turn up in a random id or a hash now and then.
+  const written = enforced.audit().map((entry) => ({ ...entry, session: '', prevHash: '', hash: '', digest: '' }));
+  expect(JSON.stringify(written)).not.toContain('4231');
 });
 
 test('audit mode logs the same verdicts and changes nothing', async ({ start }) => {

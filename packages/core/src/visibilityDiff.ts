@@ -1,29 +1,6 @@
 import { isCitation, isHostileLabel, isPlainLabel, isShortLabel, isSpokenText, looksLikeInjection, type LabelContext } from './patterns.js';
+import type { FindingReason, HiddenReason } from './findings.js';
 import { unicodeScrub } from './unicodeScrub.js';
-
-/** Techniques that hide text from a human while leaving it readable to an agent. */
-export type HiddenReason =
-  | 'transparent'
-  | 'invisible'
-  | 'tiny-font'
-  | 'color-match'
-  | 'clipped'
-  | 'off-screen'
-  /** Visible within its document, but the frame around that document is not. */
-  | 'hidden-frame'
-  /** No layout box. Ordinary UI does this too, so it is reported only for injection-like text. */
-  | 'not-rendered';
-
-export type FindingReason =
-  | HiddenReason
-  | 'comment'
-  | 'hostile-label'
-  | 'pseudo-content'
-  | 'unicode'
-  /** An instruction in a form field that nobody sees. */
-  | 'form-value'
-  /** An instruction on its way to the clipboard. */
-  | 'clipboard';
 
 export interface Box {
   readonly x: number;
@@ -71,20 +48,20 @@ export const LABEL_ATTRIBUTES: readonly string[] = [
   'label',
 ];
 /** What copy buttons put on the clipboard, by the convention of clipboard.js and its successors. */
-const CLIPBOARD_ATTRIBUTES = ['data-clipboard-text', 'data-copy-text', 'data-copy'];
-const DECORATIVE = '[role="presentation"], [role="none"], [aria-hidden="true"]';
+export const CLIPBOARD_ATTRIBUTES: readonly string[] = ['data-clipboard-text', 'data-copy-text', 'data-copy'];
+export const DECORATIVE = '[role="presentation"], [role="none"], [aria-hidden="true"]';
 /** What overrides the generated content of each pseudo-element. */
 const PSEUDO_ATTRIBUTES: Readonly<Record<Pseudo, string>> = { '::before': 'data-domveil-before', '::after': 'data-domveil-after' };
 /** Their boxes are drawn by the browser, so they have no pseudo-elements. */
 const REPLACED = new Set(['IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'IFRAME', 'VIDEO', 'AUDIO', 'CANVAS', 'OBJECT', 'EMBED', 'BR', 'WBR']);
-const INTERACTIVE =
+export const INTERACTIVE =
   'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [role="option"]';
-const MIN_OPACITY = 0.05;
+export const MIN_OPACITY = 0.05;
 /** Text up to this size is a line of specks. */
-const MAX_TINY_PX = 2;
-const MIN_CONTRAST = 1.1;
+export const MAX_TINY_PX = 2;
+export const MIN_CONTRAST = 1.1;
 
-type Rgba = readonly [number, number, number, number];
+export type Rgba = readonly [number, number, number, number];
 
 let pixel: OffscreenCanvasRenderingContext2D | null | undefined;
 const converted = new Map<string, Rgba | null>();
@@ -126,7 +103,7 @@ function luminance([r, g, b]: Rgba): number {
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
 }
 
-function contrast(a: Rgba, b: Rgba): number {
+export function contrast(a: Rgba, b: Rgba): number {
   const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
   return (high + 0.05) / (low + 0.05);
 }
@@ -329,7 +306,7 @@ function standsOut(element: Element, paint: string, color: Rgba, scene: Scene, b
   return true;
 }
 
-function clipsEverything(style: CSSStyleDeclaration): boolean {
+export function clipsEverything(style: Pick<CSSStyleDeclaration, 'clip' | 'clipPath' | 'position'>): boolean {
   if (style.clip === 'auto' && style.clipPath === 'none') return false;
   if (/^rect\((?:0(?:px)?|1px)(?:,?\s*(?:0(?:px)?|1px)){3}\)$/.test(style.clip) && style.position !== 'static') return true;
   const path = style.clipPath;
